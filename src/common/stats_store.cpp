@@ -82,8 +82,6 @@ static std::unordered_set<uint32_t> g_diskLoadPending;
 
 // Resolves the current Steam accountId for locating native UserGameStats blobs.
 static AccountIdProvider g_accountIdProvider;
-// Fired when an import finds no schema for an app (platform requests it).
-static SchemaMissingCallback g_schemaMissingCb;
 // True for apps we manage; reconcile seeds their playtime from localconfig.vdf.
 static NamespacePredicate g_isNamespaceApp;
 
@@ -175,11 +173,6 @@ static std::string CloudJsonForAppLocked(uint32_t appId) {
 void SetAccountIdProvider(AccountIdProvider provider) {
     std::lock_guard<std::mutex> lock(g_mutex);
     g_accountIdProvider = std::move(provider);
-}
-
-void SetSchemaMissingCallback(SchemaMissingCallback cb) {
-    std::lock_guard<std::mutex> lock(g_mutex);
-    g_schemaMissingCb = std::move(cb);
 }
 
 void SetNamespacePredicate(NamespacePredicate pred) {
@@ -738,11 +731,6 @@ static bool ImportNativeStats(uint32_t appId, AppStats& out,
             out.schema.assign(std::istreambuf_iterator<char>(sf),
                               std::istreambuf_iterator<char>());
         }
-        // Refresh schema from Steam's server (picks up newly-added achievements).
-        // Only when achievement sync is enabled.
-        if (g_schemaMissingCb &&
-            MetadataSync::syncAchievements.load(std::memory_order_relaxed))
-            g_schemaMissingCb(appId);
     }
 
     // Stats: appcache/stats/UserGameStats_<accountId>_<nativeAppId>.bin

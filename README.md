@@ -32,6 +32,7 @@ Based on upstream `master` (v2.6.6 sources, last release v2.6.5). First fork rel
 - **Linux: Flatpak update check** no longer treats build metadata (`+...`) as part of the version, so the app stops offering updates it already has ([#3](https://github.com/crghofficial/cloudredirect/issues/3)).
 - **All providers: quota backoff.** When a provider rejects requests for quota/rate limits, every sync worker now pauses together (1 s, doubling up to 30 s while rejections continue) instead of each worker retrying on its own and making it worse. The provider's rejection reason is written to the log.
 - **Failed uploads no longer roll saves back (v2.6.8).** When a save could not be uploaded (provider offline, quota, full disk), CloudRedirect used to leave the cloud on the older save. Steam still considered the new save synced, so on the next launch it downloaded the older cloud save over the newer one. Now the save is kept locally, recorded in `unpushed_batch.cloudredirect` next to the game's local cloud cache, and uploaded in the background until it reaches the cloud, also after a Steam restart. Until then, Steam is never handed the older cloud copy, and the next save the game makes uploads both.
+- **Retired achievement schema fetch removed.** Upstream turned it off in August 2026; its leftover code is gone, so the log no longer reports `GetUserStatsVtable FAILED` on Steam 1794536281.
 - **Updates come from this fork.** The Windows app's updater, the DLL's auto-update and the Releases links point to `exadous/cloudredirect`.
 
 ### Ported from other community forks (v2.6.8)
@@ -54,7 +55,6 @@ Each fix was checked against this fork first and only taken if the bug was prese
 ### Known issues
 
 - **Google Drive is unreliable.** CloudRedirect signs in to Google Drive with a shared public OAuth client that belongs to someone else. Google now limits that client to very few requests per minute per user, so uploads fail with `Quota exceeded … Units per minute per user` and saves may not sync. Steam can also sit on "checking cloud status" when launching a game, and take a minute or more to exit. The backoff above reduces the errors but cannot remove the limit. **Use OneDrive, Cloudflare R2, an S3-compatible bucket or a local/mapped folder instead.**
-- **Achievement schema fetch is unavailable on Steam 1794536281.** Steam removed the type the resolver used to find it; the rest of CloudRedirect works without it.
 - **Linux packages still come from upstream.** The Flatpak repository and the Headcrab installer download the original project's builds, which don't include this fork's changes. To use the fork on Linux, build from source (see [LINUX64.md](LINUX64.md)).
 - **Linux:** before v2.6.8, `steamwebhelper` could crash and games wouldn't launch while the library was preloaded. v2.6.8 includes a fix that hasn't been tested on Linux yet. If it still happens, set the game's launch options to `env -u LD_PRELOAD %command%`.
 

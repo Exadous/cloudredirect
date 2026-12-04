@@ -45,10 +45,6 @@ struct ResolvedAddrs {
     uintptr_t pbMsgCleanup;              // CProtoBufMsgBase::cleanup (dtor)
     uintptr_t yieldIfTimeSlice;           // CJob::BYieldIfTimeSlice
 
-    // ── Schema fetch ─────────────────────────────────────────────────
-    uintptr_t getUserStatsDesc;           // CMsgClientGetUserStats body descriptor ptr
-    uintptr_t getUserStatsVtable;         // CProtoBufMsg<CMsgClientGetUserStats> vtable
-
     // ── Playtime response wrappers ───────────────────────────────────
     uintptr_t respDescriptor;             // CPlayer_GetLastPlayedTimes_Response descriptor ptr
     uintptr_t respWrapperVtable;          // CProtoBufMsg<...Response> vtable
