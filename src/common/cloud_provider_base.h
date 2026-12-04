@@ -142,6 +142,14 @@ protected:
     int64_t m_lastRefreshFailTime = 0;
     static constexpr int64_t REFRESH_BACKOFF_SECS = 30;
     std::atomic<uint64_t> m_lastApiCallTick{0};
+    // Adaptive pacing shared by every thread using this provider. A quota
+    // rejection widens the gap between calls and pauses all callers; each
+    // success narrows the gap back toward the base spacing.
+    static constexpr uint32_t kBaseApiSpacingMs = 60;
+    static constexpr uint32_t kMaxApiSpacingMs  = 2000;
+    std::atomic<uint32_t> m_apiSpacingMs{kBaseApiSpacingMs};
+    std::atomic<uint64_t> m_apiCooldownUntilTick{0};
+    std::atomic<uint32_t> m_rateLimitStreak{0};
     bool m_initialized = false;
     AuthFailureCallback m_authFailureCb;
 
@@ -151,6 +159,8 @@ protected:
     // Shared methods
 
     void ThrottleApiCall();
+    void NoteRateLimited();
+    void NoteApiSuccess();
     bool LoadTokens();
     bool SaveTokens();
     bool TokenValid() const;

@@ -811,9 +811,9 @@ GoogleDriveProvider::UploadStatus GoogleDriveProvider::UploadOrUpdate(
         r = Request(method, "www.googleapis.com", path, body, uploadHdrs);
         bool rateLimited = IsRateLimited(r.status, r.body);
         bool timedOut = (r.status == 0);
-        if (!rateLimited && !timedOut) break;
+        if (!rateLimited && !timedOut) { NoteApiSuccess(); break; }
         if (rateLimited)
-            g_rateLimitHits.fetch_add(1, std::memory_order_relaxed);
+            NoteRateLimited();
         LOG("[GDrive] Upload %s (attempt %d, HTTP %d)",
             rateLimited ? "rate limited" : "timeout", attempt + 1, r.status);
     }
@@ -872,7 +872,8 @@ GoogleDriveProvider::UploadStatus GoogleDriveProvider::ResumableUpload(
         }
         ThrottleApiCall();
         initResp = Request(method, "www.googleapis.com", initPath, metaJson, initHdrs);
-        if (!IsRateLimited(initResp.status, initResp.body)) break;
+        if (!IsRateLimited(initResp.status, initResp.body)) { NoteApiSuccess(); break; }
+        NoteRateLimited();
         LOG("[GDrive] Rate limited (resumable init attempt %d), backing off %ds",
             attempt + 1, attempt + 1);
     }
@@ -908,7 +909,8 @@ GoogleDriveProvider::UploadStatus GoogleDriveProvider::ResumableUpload(
         }
         ThrottleApiCall();
         dataResp = RequestUrl("PUT", sessionUrl, dataBody, dataHdrs);
-        if (dataResp.status == 200 || dataResp.status == 201) break;
+        if (dataResp.status == 200 || dataResp.status == 201) { NoteApiSuccess(); break; }
+        if (IsRateLimited(dataResp.status, dataResp.body)) NoteRateLimited();
         if (!IsRateLimited(dataResp.status, dataResp.body) &&
             dataResp.status != 0 && dataResp.status != 503) break;
         LOG("[GDrive] Resumable upload '%s' retry %d (HTTP %d)",
