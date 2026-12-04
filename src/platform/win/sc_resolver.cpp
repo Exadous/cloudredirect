@@ -1104,14 +1104,6 @@ ResolvedAddrs Resolve(uintptr_t steamClientBase) {
     }
 
     // Phase 16: RTTI vtables for protobuf message wrappers
-    r.getUserStatsVtable = SigScanner::ResolveVtableByRtti(
-        ".?AV?$CProtoBufMsg@VCMsgClientGetUserStats@@@@");
-    if (r.getUserStatsVtable)
-        LOG("[Resolver] GetUserStatsVtable @ %p (RVA 0x%llX) via RTTI",
-            (void*)r.getUserStatsVtable, (uint64_t)(r.getUserStatsVtable - steamClientBase));
-    else
-        LOG("[Resolver] GetUserStatsVtable: RTTI not found");
-
     r.respWrapperVtable = SigScanner::ResolveVtableByRtti(
         ".?AV?$CProtoBufMsg@VCPlayer_GetLastPlayedTimes_Response@@@@");
     if (r.respWrapperVtable)
@@ -1122,30 +1114,6 @@ ResolvedAddrs Resolve(uintptr_t steamClientBase) {
 
     // Phase 17: Descriptor pointers (vtable ptr in .data/.rdata).
     {
-        // GetUserStatsDesc: find QWORD in .rdata/.data pointing to CMsgClientGetUserStats vtable
-        uintptr_t msgVtable = SigScanner::ResolveVtableByRtti(".?AVCMsgClientGetUserStats@@");
-        if (msgVtable) {
-            // Scan .data then .rdata for a QWORD containing this vtable address
-            auto scanForPtr = [&](uintptr_t sectionBase, size_t sectionSize) -> uintptr_t {
-                const auto* mem = reinterpret_cast<const uint8_t*>(sectionBase);
-                for (size_t i = 0; i + 8 <= sectionSize; i += 8) {
-                    if (*reinterpret_cast<const uintptr_t*>(mem + i) == msgVtable)
-                        return sectionBase + i;
-                }
-                return 0;
-            };
-            r.getUserStatsDesc = scanForPtr(SigScanner::GetDataBase(), SigScanner::GetDataSize());
-            if (!r.getUserStatsDesc)
-                r.getUserStatsDesc = scanForPtr(SigScanner::GetRdataBase(), SigScanner::GetRdataSize());
-            if (r.getUserStatsDesc)
-                LOG("[Resolver] GetUserStatsDesc @ %p (RVA 0x%llX) via vtable-ptr scan",
-                    (void*)r.getUserStatsDesc, (uint64_t)(r.getUserStatsDesc - steamClientBase));
-            else
-                LOG("[Resolver] GetUserStatsDesc: vtable pointer not found in .data/.rdata");
-        } else {
-            LOG("[Resolver] GetUserStatsDesc: CMsgClientGetUserStats RTTI not found");
-        }
-
         // RespDescriptor: same for CPlayer_GetLastPlayedTimes_Response
         uintptr_t respVtable = SigScanner::ResolveVtableByRtti(".?AVCPlayer_GetLastPlayedTimes_Response@@");
         if (respVtable) {
@@ -1285,8 +1253,6 @@ void LogComparison(const ResolvedAddrs& r, uintptr_t base) {
     logEntry("PbMsgFinalize",          r.pbMsgFinalize,           0xCFF370);
     logEntry("PbMsgCleanup",           r.pbMsgCleanup,            0xCFCA80);
     logEntry("YieldIfTimeSlice",       r.yieldIfTimeSlice,        0xCF2AC0);
-    logEntry("GetUserStatsVtable",     r.getUserStatsVtable,      0x1347988);
-    logEntry("GetUserStatsDesc",       r.getUserStatsDesc,        0x16F8830);
     logEntry("RespWrapperVtable",      r.respWrapperVtable,       0x1334340);
     logEntry("RespDescriptor",         r.respDescriptor,          0x16D5590);
     logEntry("RegKeySyncTime",         r.regKeySyncTime,          0x16E8248);
