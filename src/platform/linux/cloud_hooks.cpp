@@ -1065,6 +1065,9 @@ bool CloudHooks::StorageInitialized() {
 
 bool CloudHooks::BeginShutdown(bool drainPendingPlaytime) {
     g_shuttingDown.store(true, std::memory_order_release);
+    // Stop provider retries so requests still running skip any rate-limit
+    // backoff; Steam's exit waits for the joins below.
+    CloudProviderStop::Request();
     bool removed = GamesPlayedHook::Remove();
     if (drainPendingPlaytime && g_statsSyncEnabled.load(std::memory_order_relaxed)) {
         LivePlaytime::DrainOnNetThread();
