@@ -11,6 +11,7 @@
 // itself is what has to be tolerant here.
 #include "vdf.h"
 
+#include <cstdint>
 #include <cstdio>
 #include <string>
 #include <string_view>
