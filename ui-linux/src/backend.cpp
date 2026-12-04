@@ -2063,8 +2063,9 @@ void Backend::checkForFlatpakUpdate()
     // Compare versions: only notify if remote is strictly newer
     QString current = QCoreApplication::applicationVersion();
     auto parseVer = [](const QString &v) -> QList<int> {
-        // Strip prerelease suffix (e.g. "-TEST4") for comparison
-        QString base = v.section('-', 0, 0);
+        // Strip prerelease ("-TEST4") and build metadata ("+bc5e38a") before
+        // comparing, so "2.6.5+bc5e38a" parses as 2.6.5 rather than 2.6.0.
+        QString base = v.section('-', 0, 0).section('+', 0, 0);
         QList<int> parts;
         for (const QString &p : base.split('.'))
             parts.append(p.toInt());
