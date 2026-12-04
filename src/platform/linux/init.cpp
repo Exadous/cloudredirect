@@ -724,12 +724,29 @@ static void* DeferredInitThread(void*)
 
 
 
+// The Linux64 client runs inside Steam's pressure-vessel container. The
+// bootstrap process outside it is also named steam and must keep LD_PRELOAD
+// so the client inherits it; only the client carries these markers.
+static bool IsContainedSteamClient()
+{
+    const char* container = getenv("container");
+    return container && strcmp(container, "pressure-vessel") == 0 &&
+        access("/run/pressure-vessel", F_OK) == 0;
+}
+
 __attribute__((constructor))
 static void OnLoad()
 {
     std::string proc = GetProcessName();
     if (proc != "steam" && !SteamclientMapped())
         return;
+
+    // In the client, drop our entry now: the process is still single-threaded
+    // and Steam starts its web helpers within the first second, long before
+    // steamclient is mapped, so they would inherit the preload and map this
+    // library (steamwebhelper crashes). Elsewhere DoInit cleans up later.
+    if (proc == "steam" && IsContainedSteamClient())
+        CleanLdPreload();
 
     EnsureLogInit();
     DebugLog("[CR] OnLoad: target process (steam), spawning deferred init thread\n");
