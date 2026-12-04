@@ -19,6 +19,7 @@
 #include "cloud_provider.h"
 #include "cloud_provider_base.h" // g_uploadInFlightCapBytes
 #include "pending_ops_journal.h"
+#include "unpushed_batch.h"
 #include "json.h"
 #include "legacy_metadata_cleanup.h"
 #include "file_util.h"
@@ -4671,6 +4672,7 @@ void Init(const std::string& steamPath, bool cloudSaveOnly, CR_NotifyFn notifyCa
     LocalStorage::Init(storageRoot);
     LocalMetadataStore::Init(storageRoot);
     PendingOpsJournal::Init(storageRoot);
+    UnpushedBatch::Init(storageRoot);
 
     // init CloudStorage manager - read config to determine cloud provider
     std::unique_ptr<ICloudProvider> provider;

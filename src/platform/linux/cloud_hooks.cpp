@@ -11,6 +11,7 @@
 #include "app_state.h"
 #include "local_storage.h"
 #include "pending_ops_journal.h"
+#include "unpushed_batch.h"
 #include "cloud_storage.h"
 #include "cloud_provider.h"
 #include "cloud_provider_base.h" // g_uploadInFlightCapBytes
@@ -518,6 +519,7 @@ static void EnsureInitialized() {
         LocalStorage::Init(storageRoot);
         LocalMetadataStore::Init(storageRoot);
         PendingOpsJournal::Init(storageRoot);
+        UnpushedBatch::Init(storageRoot);
         HttpServer::Start(storageRoot, CloudIntercept::GetAccountId());
 
         // Stats/achievement/playtime subsystem; skipped entirely when disabled.

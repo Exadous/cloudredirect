@@ -7,6 +7,7 @@
 #include "app_state.h"
 #include "local_storage.h"
 #include "pending_ops_journal.h"
+#include "unpushed_batch.h"
 #include "cloud_provider.h"
 #include "file_util.h"
 #include "json.h"
@@ -669,6 +670,7 @@ std::string CmdSyncRemoteApp(const std::string& provider, const std::string& acc
     LocalStorage::InitApp(parsedAccountId, parsedAppId);
     LocalMetadataStore::InitApp(parsedAccountId, parsedAppId);
     PendingOpsJournal::Init(storageRoot);
+    UnpushedBatch::Init(storageRoot);
     CloudStorage::Init(cloudRoot, std::move(prov));
 
     bool hadNewer = CloudStorage::SyncFromCloud(parsedAccountId, parsedAppId);
@@ -730,6 +732,7 @@ std::string CmdSyncAllRemoteApps(const std::string& provider, const std::string&
     LocalStorage::Init(storageRoot);
     LocalMetadataStore::Init(storageRoot);
     PendingOpsJournal::Init(storageRoot);
+    UnpushedBatch::Init(storageRoot);
     CloudStorage::Init(cloudRoot, std::move(prov));
 
     auto syncedApps = CloudStorage::SyncAllFromCloud(parsedAccountId);
@@ -810,6 +813,7 @@ std::string CmdPublishFullManifest(const std::string& provider, const std::strin
     LocalStorage::InitApp(parsedAccountId, parsedAppId);
     LocalMetadataStore::InitApp(parsedAccountId, parsedAppId);
     PendingOpsJournal::Init(storageRoot);
+    UnpushedBatch::Init(storageRoot);
     CloudStorage::Init(cloudRoot, std::move(prov));
 
     CloudStorage::Manifest localManifest = CloudStorage::BuildManifestFromLocalBlobs(parsedAccountId, parsedAppId);
@@ -1271,6 +1275,7 @@ std::string CmdGcBlobs(const std::string& provider, const std::string& accountId
     LocalStorage::InitApp(parsedAccountId, parsedAppId);
     LocalMetadataStore::InitApp(parsedAccountId, parsedAppId);
     PendingOpsJournal::Init(storageRoot);
+    UnpushedBatch::Init(storageRoot);
     CloudStorage::Init(cloudRoot, std::move(prov));
 
     int result = CloudStorage::GarbageCollectBlobs(parsedAccountId, parsedAppId);

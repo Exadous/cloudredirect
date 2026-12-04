@@ -65,6 +65,7 @@ set(COMMON_SOURCES
     src/common/batch_tracker.cpp
     src/common/cloud_staging.cpp
     src/common/pending_ops_journal.cpp
+    src/common/unpushed_batch.cpp
     src/common/rpc_handlers.cpp
     src/common/batch_merge.cpp
     src/common/cloud_work_queue.cpp
@@ -373,6 +374,7 @@ if(EXISTS ${CMAKE_SOURCE_DIR}/tests/autocloud_native_tests.cpp)
         src/common/token_store.cpp
         src/common/cloud_staging.cpp
         src/common/pending_ops_journal.cpp
+        src/common/unpushed_batch.cpp
         src/common/json.cpp
         src/common/cloud_provider_base.cpp
         src/common/sigv4.cpp
@@ -673,4 +675,30 @@ if(EXISTS ${CMAKE_SOURCE_DIR}/tests/vdf_localconfig_case_tests.cpp)
     )
     target_include_directories(vdf_localconfig_case_tests PRIVATE src/common)
     add_test(NAME vdf_localconfig_case_tests COMMAND vdf_localconfig_case_tests)
+endif()
+
+# -- unpushed batch record test ---------------------------------------------
+# Guarded separately so it builds without the rest of the test tree.
+if(EXISTS ${CMAKE_SOURCE_DIR}/tests/unpushed_batch_tests.cpp)
+    add_executable(unpushed_batch_tests
+        tests/unpushed_batch_tests.cpp
+        src/common/unpushed_batch.cpp
+        src/common/json.cpp
+    )
+    target_include_directories(unpushed_batch_tests PRIVATE src/common)
+    target_compile_definitions(unpushed_batch_tests PRIVATE
+        CR_RELEASE_VERSION="${CR_RELEASE_VERSION}")
+    if(WIN32)
+        target_include_directories(unpushed_batch_tests PRIVATE src/platform/win)
+        target_sources(unpushed_batch_tests PRIVATE src/platform/win/log.cpp src/platform/win/platform_win.cpp)
+    else()
+        target_include_directories(unpushed_batch_tests PRIVATE src/platform/linux)
+        target_sources(unpushed_batch_tests PRIVATE
+            src/platform/linux/log.cpp
+            src/platform/linux/platform_linux.cpp
+            src/platform/linux/file_util.cpp
+        )
+        target_link_libraries(unpushed_batch_tests PRIVATE pthread dl)
+    endif()
+    add_test(NAME unpushed_batch_tests COMMAND unpushed_batch_tests)
 endif()

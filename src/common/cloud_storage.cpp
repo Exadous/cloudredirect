@@ -1977,6 +1977,16 @@ bool HasLocalBlob(uint32_t accountId, uint32_t appId, const std::string& filenam
     return !statEc && std::filesystem::is_regular_file(st);
 }
 
+bool CachedBlobSha(uint32_t accountId, uint32_t appId,
+                   const std::string& filename, std::vector<uint8_t>& outSha) {
+    std::string localPath = LocalBlobPath(accountId, appId, filename);
+    if (localPath.empty()) return false;
+    std::vector<uint8_t> data;
+    if (!TryReadCachedBlob(localPath, filename, data)) return false;
+    outSha = FileUtil::SHA1(data.data(), data.size());
+    return true;
+}
+
 
 // GC: delete unreferenced blobs. Keeps manifest-referenced canonical and
 // legacy-SHA blobs; deletes everything else. Requires complete listing.

@@ -66,6 +66,11 @@ bool ListRemoteBlobNames(uint32_t accountId, uint32_t appId,
 bool HasLocalBlob(uint32_t accountId, uint32_t appId,
                    const std::string& filename);
 
+// SHA-1 of the locally cached copy of ilename; false if there is none.
+// Lets a deferred upload check the cache still holds the bytes it recorded.
+bool CachedBlobSha(uint32_t accountId, uint32_t appId,
+                   const std::string& filename, std::vector<uint8_t>& outSha);
+
 // GC: delete unreferenced blobs. Returns count deleted, or -1 on error.
 int GarbageCollectBlobs(uint32_t accountId, uint32_t appId);
 

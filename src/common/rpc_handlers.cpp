@@ -13,6 +13,7 @@
 #include "cloud_storage.h"
 #include "coop_yield.h"
 #include "pending_ops_journal.h"
+#include "unpushed_batch.h"
 #include "file_util.h"
 #include "remotecache_repair.h"
 #include "steam_kv_injector.h"
@@ -31,6 +32,7 @@
 #include <filesystem>
 #include <fstream>
 #include <future>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <sstream>
@@ -45,7 +47,9 @@ namespace CloudIntercept {
 
 // Defined with the publish helpers before HandleCompleteBatch.
 void MaybeStartCatchUpPublish(uint32_t accountId, uint32_t appId,
-                              uint64_t localCN, uint64_t cloudCN);
+                              uint64_t localCN, uint64_t cloudCN,
+                              const CloudStorage::Manifest& cloudManifest);
+void StartUnpushedRetry(uint32_t accountId, uint32_t appId);
 
 // per-app upload batch tracking -- state lives in batch_tracker.cpp
 
@@ -623,15 +627,20 @@ RpcResult HandleGetChangelist(uint32_t appId, const std::vector<PB::Field>& reqB
         }
     }
 
-    // A local commit whose state publish was cut off (Steam exited first) leaves
-    // the cloud CN behind ours; publish it now rather than at the game's next
+    // A batch Steam handed over that never reached the cloud: keep pushing it
+    // (also after a Steam restart) and, below, never serve the older cloud copy.
+    // A local commit whose state publish was cut off (Steam exited first) also
+    // leaves the cloud CN behind ours; push it now rather than at the game's next
     // upload. Only on a definite cloud state: never on a failed fetch, and not on
     // NotFound (e.g. a newly selected provider without our blobs). The earlier
-    // publish barrier was awaited above, and the merge keeps cloud entries.
+    // publish barrier was awaited above.
+    const bool unpushedBatch = UnpushedBatch::Exists(accountId, appId);
+    if (unpushedBatch)
+        StartUnpushedRetry(accountId, appId);
     if (haveFetchedState) {
         const uint64_t localCnNow = LocalStorage::GetChangeNumber(accountId, appId);
         if (localCnNow > cloudCN)
-            MaybeStartCatchUpPublish(accountId, appId, localCnNow, cloudCN);
+            MaybeStartCatchUpPublish(accountId, appId, localCnNow, cloudCN, cloudManifest);
     }
 
     // Inject quota (cached PICS values or fallback).
@@ -696,15 +705,23 @@ RpcResult HandleGetChangelist(uint32_t appId, const std::vector<PB::Field>& reqB
         LOG("[NS-CL] GetAppFileChangelist app=%u: cloud manifest is empty at CN=%llu, "
             "returning empty authoritative (native advances local CN to match)",
             appId, cloudCN);
-    } else if (haveCloudManifest && !cloudManifest.empty() && interruptedUpload &&
+    } else if (haveCloudManifest && !cloudManifest.empty() &&
+               (interruptedUpload || unpushedBatch || guardLocalCN > cloudCN) &&
                cloudCN <= guardLocalCN && clientChangeNumber >= cloudCN) {
+        // The journal marker alone is not enough: ExitSyncDone clears it whenever
+        // Steam reports its uploads complete, which Steam also does after a batch
+        // the cloud refused. A local CN ahead of the cloud, or an unpushed batch,
+        // means this machine holds newer saves than the cloud: serving the cloud
+        // files here would make Steam replace them with the older copies.
         SetRpcCrashContext("GetChangelist:interrupted-upload", "Cloud.GetAppFileChangelist#1", appId);
         serverChangeNumber = clientChangeNumber > cloudCN ? clientChangeNumber : cloudCN;
         responseIsDelta = true;
-        LOG("[NS-CL] GetAppFileChangelist app=%u: interrupted upload (cloudCN=%llu <= "
+        LOG("[NS-CL] GetAppFileChangelist app=%u: %s (cloudCN=%llu <= "
             "localCN=%llu, %zu cloud files); returning empty delta at CN=%llu to protect "
             "unpublished local content",
-            appId, cloudCN, guardLocalCN, cloudManifest.size(), serverChangeNumber);
+            appId, unpushedBatch ? "unpushed batch" :
+                   interruptedUpload ? "interrupted upload" : "local ahead of cloud",
+            cloudCN, guardLocalCN, cloudManifest.size(), serverChangeNumber);
     } else if (haveCloudManifest && !cloudManifest.empty()) {
         SetRpcCrashContext("GetChangelist:manifest-delta", "Cloud.GetAppFileChangelist#1", appId);
         // Steam-faithful delta: compute diff between clientCN snapshot and current manifest.
@@ -1830,7 +1847,27 @@ struct PublishJob {
         std::make_shared<std::unordered_map<std::string, uint32_t>>();
     std::shared_ptr<std::vector<std::string>> uploads = std::make_shared<std::vector<std::string>>();
     std::shared_ptr<std::vector<std::string>> deletes = std::make_shared<std::vector<std::string>>();
+    bool isRetry = false;   // pushing an UnpushedBatch record: the retry loop owns failures
 };
+
+// The files a job publishes, as the record a retry pushes later.
+UnpushedBatch::Record RecordFromJob(const PublishJob& job) {
+    UnpushedBatch::Record r;
+    r.cn = job.publishCN;
+    r.buildId = job.buildId;
+    for (const auto& name : *job.uploads) {
+        if (IsReservedBlobFilename(name)) continue;
+        auto metaIt = job.uploadMeta->find(name);
+        if (metaIt == job.uploadMeta->end()) continue;
+        r.uploads[name] = metaIt->second;
+        auto pt = job.filePlatforms->find(name);
+        if (pt != job.filePlatforms->end()) r.platforms[name] = pt->second;
+    }
+    for (const auto& name : *job.deletes) {
+        if (!r.uploads.count(name)) r.deletes.insert(name);
+    }
+    return r;
+}
 
 // Runs on a background thread. Returns true once the cloud holds publishCN.
 bool RunPublish(const PublishJob& job) {
@@ -1975,13 +2012,21 @@ bool RunPublish(const PublishJob& job) {
             attempt, kMaxAttempts, appId);
     }
 
-    if (!publishSucceeded) {
+    if (publishSucceeded) {
+        UnpushedBatch::ClearIfAtMost(accountId, appId, publishCN);
+    } else {
         // Nothing reached the cloud: downgrade to UploadPending, not clear.
         // RecordUploadBatchEnd here would drop the marker and let stale cloud
         // state overwrite unpublished saves.
         PendingOpsJournal::RecordUploadBatchInterrupted(accountId, appId);
         LOG("[NS] CompleteBatch(pub): all publish attempts exhausted for app %u "
             "-- upload left pending", appId);
+        // ExitSyncDone clears the journal marker once Steam calls the batch done,
+        // so keep the batch in its own record and keep pushing it.
+        if (!job.isRetry && (!job.uploads->empty() || !job.deletes->empty())) {
+            if (UnpushedBatch::SaveMerged(accountId, appId, RecordFromJob(job)))
+                StartUnpushedRetry(accountId, appId);
+        }
     }
     return publishSucceeded;
 }
@@ -2011,15 +2056,158 @@ void StartPublish(PublishJob job) {
 // cloud that keeps refusing the publish is not retried on every changelist).
 std::mutex& g_catchUpMtx = *new std::mutex();
 std::unordered_set<uint64_t>& g_catchUpStarted = *new std::unordered_set<uint64_t>();
+
+// Apps with a retry loop running for their UnpushedBatch record.
+std::mutex& g_unpushedRetryMtx = *new std::mutex();
+std::unordered_set<uint64_t>& g_unpushedRetryRunning = *new std::unordered_set<uint64_t>();
+
+enum class PushOutcome { Done, RetryLater };
+
+// One attempt at getting an UnpushedBatch record onto the cloud: upload its
+// blobs, then publish the state at the record's CN.
+PushOutcome PushUnpushedOnce(uint32_t accountId, uint32_t appId) {
+    auto record = UnpushedBatch::Load(accountId, appId);
+    if (!record) return PushOutcome::Done;
+
+    // A batch in flight folds the record into itself at CompleteBatch.
+    if (BatchTracker_ActiveId(accountId, appId) != 0) {
+        LOG("[Unpushed] app %u: upload batch in progress, retrying later", appId);
+        return PushOutcome::RetryLater;
+    }
+
+    auto fetched = CloudStorage::FetchCloudState(accountId, appId);
+    if (fetched.status == CloudStorage::StateFetchStatus::Ok &&
+        fetched.state.cn >= record->cn) {
+        LOG("[Unpushed] app %u: cloud already at CN %llu (record CN %llu)",
+            appId, (unsigned long long)fetched.state.cn, (unsigned long long)record->cn);
+        UnpushedBatch::ClearIfAtMost(accountId, appId, fetched.state.cn);
+        return PushOutcome::Done;
+    }
+    if (fetched.status != CloudStorage::StateFetchStatus::Ok &&
+        fetched.status != CloudStorage::StateFetchStatus::NotFound) {
+        LOG("[Unpushed] app %u: cloud state unavailable, retrying later", appId);
+        return PushOutcome::RetryLater;
+    }
+
+    // The cache holds the newest bytes Steam uploaded for each file. A file
+    // whose cache no longer matches the record was replaced since; publishing
+    // the record's SHA without its blob would point the cloud at nothing.
+    PublishJob job;
+    job.accountId = accountId;
+    job.appId = appId;
+    job.publishCN = record->cn;
+    job.buildId = record->buildId;
+    job.isRetry = true;
+    for (const auto& [name, meta] : record->uploads) {
+        std::vector<uint8_t> sha;
+        if (!CloudStorage::CachedBlobSha(accountId, appId, name, sha) || sha != meta.sha) {
+            LOG("[Unpushed] app %u: cached %s no longer matches the record, skipping it",
+                appId, name.c_str());
+            continue;
+        }
+        job.uploads->push_back(name);
+        (*job.uploadMeta)[name] = meta;
+        auto pt = record->platforms.find(name);
+        if (pt != record->platforms.end()) (*job.filePlatforms)[name] = pt->second;
+    }
+    job.deletes->assign(record->deletes.begin(), record->deletes.end());
+
+    if (!CloudStorage::PromoteStagedBatchForCommit(accountId, appId, 0,
+                                                    *job.uploads, *job.deletes)) {
+        LOG("[Unpushed] app %u: blob upload for CN %llu failed, retrying later",
+            appId, (unsigned long long)record->cn);
+        return PushOutcome::RetryLater;
+    }
+    if (!RunPublish(job)) {
+        LOG("[Unpushed] app %u: state publish for CN %llu failed, retrying later",
+            appId, (unsigned long long)record->cn);
+        return PushOutcome::RetryLater;
+    }
+    LOG("[Unpushed] app %u: pushed CN %llu (%zu upload(s), %zu delete(s))",
+        appId, (unsigned long long)record->cn, job.uploads->size(), job.deletes->size());
+    CloudStorage::GarbageCollectBlobs(accountId, appId);
+    return PushOutcome::Done;
+}
 } // namespace
 
+// Keeps pushing the app's UnpushedBatch record in the background until the
+// cloud holds it or the client shuts down. One loop per app.
+void StartUnpushedRetry(uint32_t accountId, uint32_t appId) {
+    if (accountId == 0 || CloudStorage::IsShuttingDown()) return;
+    const uint64_t key = (static_cast<uint64_t>(accountId) << 32) | appId;
+    {
+        std::lock_guard<std::mutex> lk(g_unpushedRetryMtx);
+        if (!g_unpushedRetryRunning.insert(key).second) return;
+    }
+    LOG("[Unpushed] app %u: starting background upload retry", appId);
+    std::thread([accountId, appId, key]() {
+        static const int kDelaysSec[] = {5, 15, 30, 60, 120, 300};
+        size_t attempt = 0;
+        for (;;) {
+            const int delaySec = kDelaysSec[(std::min)(attempt, std::size(kDelaysSec) - 1)];
+            bool stopping = false;
+            for (int waitedMs = 0; waitedMs < delaySec * 1000; waitedMs += 250) {
+                if (CloudStorage::IsShuttingDown()) { stopping = true; break; }
+                std::this_thread::sleep_for(std::chrono::milliseconds(250));
+            }
+            if (stopping) break;
+            ++attempt;
+            PushOutcome outcome;
+            {
+                // Per attempt only, so shutdown never waits out a backoff sleep.
+                CloudStorage::InflightSyncScope scope;
+                if (!scope) break;
+                outcome = PushUnpushedOnce(accountId, appId);
+            }
+            if (outcome == PushOutcome::Done) break;
+        }
+        std::lock_guard<std::mutex> lk(g_unpushedRetryMtx);
+        g_unpushedRetryRunning.erase(key);
+    }).detach();
+}
+
 // Called from GetAppFileChangelist once any earlier publish for the app has
-// settled. A local CN ahead of the cloud CN means a commit whose blobs reached
-// the cloud but whose state publish was cut off (e.g. Steam exited first);
-// publish it now instead of waiting for the game's next upload.
+// settled, with the cloud's current manifest. A local CN ahead of the cloud CN
+// means a commit that never fully reached the cloud: its blobs failed, or its
+// state publish was cut off (e.g. Steam exited first). Push it now instead of
+// waiting for the game's next upload.
 void MaybeStartCatchUpPublish(uint32_t accountId, uint32_t appId,
-                              uint64_t localCN, uint64_t cloudCN) {
+                              uint64_t localCN, uint64_t cloudCN,
+                              const CloudStorage::Manifest& cloudManifest) {
     if (accountId == 0 || localCN <= cloudCN) return;
+    if (UnpushedBatch::Exists(accountId, appId)) {
+        StartUnpushedRetry(accountId, appId);
+        return;
+    }
+
+    // No record (a build before it existed, or a crash before it was written):
+    // rebuild one from the local files the cloud does not have. A CN-only publish
+    // would keep the cloud's older entries for these files at the newer CN.
+    UnpushedBatch::Record synthesized;
+    synthesized.cn = localCN;
+    for (const auto& [name, entry] : CloudStorage::LoadLocalManifest(accountId, appId)) {
+        if (IsReservedBlobFilename(name)) continue;
+        auto cloudIt = cloudManifest.find(name);
+        if (cloudIt != cloudManifest.end() && cloudIt->second.sha == entry.sha) continue;
+        std::vector<uint8_t> sha;
+        if (!CloudStorage::CachedBlobSha(accountId, appId, name, sha) || sha != entry.sha)
+            continue;   // no matching bytes to upload; leave the cloud's copy
+        CloudIntercept::UploadFileMeta meta;
+        meta.sha = entry.sha;
+        meta.size = entry.size;
+        meta.timestamp = entry.timestamp;
+        synthesized.uploads[name] = std::move(meta);
+    }
+    if (!synthesized.uploads.empty()) {
+        LOG("[NS] CatchUp app=%u: cloud CN %llu is behind local CN %llu with %zu "
+            "newer local file(s); uploading them in the background",
+            appId, (unsigned long long)cloudCN, (unsigned long long)localCN,
+            synthesized.uploads.size());
+        if (UnpushedBatch::SaveMerged(accountId, appId, synthesized))
+            StartUnpushedRetry(accountId, appId);
+        return;
+    }
+
     const uint64_t key = (static_cast<uint64_t>(accountId) << 32) | appId;
     {
         std::lock_guard<std::mutex> lk(g_catchUpMtx);
@@ -2048,9 +2236,10 @@ RpcResult HandleCompleteBatch(uint32_t appId, const std::vector<PB::Field>& reqB
     };
 
     // Increment CN once per batch; cloud publish detached.
-    // Every exit below that leaves the files off the cloud answers with a
-    // failure: an empty body with the default EResult OK tells Steam the sync
-    // succeeded, so it would not upload those files again.
+    // Exits that never received the batch's files answer with a failure. A batch
+    // whose files arrived but could not reach the cloud is kept locally and
+    // pushed later (see UnpushedBatch): Steam does not re-upload after a
+    // failure result anyway.
     uint32_t accountId = 0;
     if (!RequireAccountId("CompleteAppUploadBatchBlocking", appId, accountId)) {
         return RpcResult(PB::Writer(), kEResultFail);
@@ -2108,6 +2297,34 @@ RpcResult HandleCompleteBatch(uint32_t appId, const std::vector<PB::Field>& reqB
             PersistFileTokens(accountId, appId);
         }
     }
+
+    // An earlier batch that never reached the cloud rides along with this one,
+    // so the cloud ends at this CN holding both. Files this batch writes or
+    // deletes itself take this batch's version.
+    if (auto pending = UnpushedBatch::Load(accountId, appId)) {
+        size_t folded = 0;
+        for (const auto& [name, meta] : pending->uploads) {
+            if (batch.uploads.count(name) || batch.deletes.count(name)) continue;
+            std::vector<uint8_t> sha;
+            if (!CloudStorage::CachedBlobSha(accountId, appId, name, sha) || sha != meta.sha) {
+                LOG("[NS] CompleteBatch app=%u: unpushed %s no longer matches its cache, "
+                    "not carried", appId, name.c_str());
+                continue;
+            }
+            batch.uploads.insert(name);
+            batch.uploadMeta[name] = meta;
+            auto pt = pending->platforms.find(name);
+            if (pt != pending->platforms.end()) batch.filePlatforms[name] = pt->second;
+            ++folded;
+        }
+        for (const auto& name : pending->deletes) {
+            if (!batch.uploads.count(name) && batch.deletes.insert(name).second) ++folded;
+        }
+        LOG("[NS] CompleteBatch app=%u: carrying %zu change(s) of unpushed CN %llu in batch CN %llu",
+            appId, folded, (unsigned long long)pending->cn,
+            (unsigned long long)batch.assignedCN);
+    }
+
     // Heap-allocate uploads/deletes: the promote thread runs concurrently while
     // PumpUntil yields the coroutine. A yield can invalidate the coroutine stack,
     // so any data the promote thread touches must live on the heap.
@@ -2163,17 +2380,9 @@ RpcResult HandleCompleteBatch(uint32_t appId, const std::vector<PB::Field>& reqB
         std::chrono::steady_clock::now() - tPromote).count();
     LOG("[NS] CompleteBatch app=%u: promote done in %lldms (ok=%d)",
         appId, (long long)promoteMs, *promoteOk ? 1 : 0);
-    if (!*promoteOk) {
-        LOG("[NS] CompleteBatch app=%u: staged promotion failed; leaving CN unchanged "
-            "and reporting failure so Steam keeps the files pending and re-uploads", appId);
-        PendingOpsJournal::RecordUploadBatchInterrupted(accountId, appId);
-        BatchTracker_Clear(accountId, appId, batch.batchId);
-        ClearBatchCanonicalTokens(accountId, appId);
-        return RpcResult(PB::Writer(), kEResultFail);
-    }
-
-    // Advance the local CN/manifest now that the blobs are durable.
-    {
+    // Advance the local CN/manifest to this batch. Steam recorded the batch CN
+    // as synced at BeginAppUploadBatch, so this is the state its files are at.
+    auto commitLocally = [&]() {
         // Cooperative acquire: hard lock_guard would block BMainLoop past the 15s watchdog.
         auto syncMtx = CloudStorage::AcquireAppSyncMutex(accountId, appId);
         auto lock = CoopYield::LockCooperatively(*syncMtx);
@@ -2202,9 +2411,8 @@ RpcResult HandleCompleteBatch(uint32_t appId, const std::vector<PB::Field>& reqB
         CloudStorage::SaveManifestSnapshot(accountId, appId, publishCN);
         LOG("[NS] CompleteBatch app=%u: local CN advanced to %llu + manifest saved",
             appId, (unsigned long long)publishCN);
-    }
+    };
 
-    // Deferred to background thread: cloud state publish.
     // The job owns copies of the batch metadata; RunPublish holds the logic
     // shared with the catch-up publish (MaybeStartCatchUpPublish).
     PublishJob job;
@@ -2218,6 +2426,27 @@ RpcResult HandleCompleteBatch(uint32_t appId, const std::vector<PB::Field>& reqB
         std::unordered_map<std::string, uint32_t>>(filePlatforms);
     job.uploads = uploads;
     job.deletes = deletes;
+
+    if (!*promoteOk) {
+        // Steam treats the batch CN as synced whatever this call answers (a
+        // failure result does not make it upload again), so refusing the batch
+        // would leave the newer saves only in the local cache, with the cloud's
+        // older copies served back on the next changelist. Keep the batch: commit
+        // it locally, record it, and push it from the background until it lands.
+        commitLocally();
+        const bool saved = UnpushedBatch::SaveMerged(accountId, appId, RecordFromJob(job));
+        PendingOpsJournal::RecordUploadBatchInterrupted(accountId, appId);
+        LOG("[NS] CompleteBatch app=%u: blob upload failed; batch kept locally at CN=%llu%s",
+            appId, (unsigned long long)publishCN,
+            saved ? ", retrying the upload in the background" : " (record NOT saved)");
+        if (saved) StartUnpushedRetry(accountId, appId);
+        BatchTracker_Clear(accountId, appId, batch.batchId);
+        ClearBatchCanonicalTokens(accountId, appId);
+        return PB::Writer();
+    }
+
+    commitLocally();
+    // Deferred to background thread: cloud state publish.
     StartPublish(std::move(job));
 
     BatchTracker_Clear(accountId, appId, batch.batchId);

@@ -31,6 +31,7 @@ Based on upstream `master` (v2.6.6 sources, last release v2.6.5). First fork rel
   - The playtime sync wrapper is validated before it is written.
 - **Linux: Flatpak update check** no longer treats build metadata (`+...`) as part of the version, so the app stops offering updates it already has ([#3](https://github.com/crghofficial/cloudredirect/issues/3)).
 - **All providers: quota backoff.** When a provider rejects requests for quota/rate limits, every sync worker now pauses together (1 s, doubling up to 30 s while rejections continue) instead of each worker retrying on its own and making it worse. The provider's rejection reason is written to the log.
+- **Failed uploads no longer roll saves back (v2.6.8).** When a save could not be uploaded (provider offline, quota, full disk), CloudRedirect used to leave the cloud on the older save. Steam still considered the new save synced, so on the next launch it downloaded the older cloud save over the newer one. Now the save is kept locally, recorded in `unpushed_batch.cloudredirect` next to the game's local cloud cache, and uploaded in the background until it reaches the cloud, also after a Steam restart. Until then, Steam is never handed the older cloud copy, and the next save the game makes uploads both.
 - **Updates come from this fork.** The Windows app's updater, the DLL's auto-update and the Releases links point to `exadous/cloudredirect`.
 
 ### Ported from other community forks (v2.6.8)
@@ -42,9 +43,7 @@ Each fix was checked against this fork first and only taken if the bug was prese
   - Imported playtime is uploaded, so other PCs receive it.
   - Playtime is reconciled after the cloud pull, not before.
 - **Google Drive** ([Crapy](https://github.com/Crapy/cloudredirect)): a failed lookup (rate limit, server error) is no longer treated as "missing", so it no longer creates duplicate folders, second copies of files or needless re-uploads. Includes a test. This replaces our own quota backoff with Crapy's, which treats a burst of rejections as one event.
-- **Failed uploads** ([Crapy](https://github.com/Crapy/cloudredirect)):
-  - Steam is told when a save upload fails, so it keeps the files pending and retries instead of showing them as synced.
-  - An upload cut off by Steam exiting is finished the next time Steam checks that game's cloud files.
+- **Unfinished uploads** ([Crapy](https://github.com/Crapy/cloudredirect)): an upload cut off by Steam exiting is finished the next time Steam checks that game's cloud files. Crapy's fork also reports a failed upload to Steam as a failure; testing showed Steam still marks the save as synced and never retries, so this fork handles failed uploads its own way (see "Failed uploads no longer roll saves back" below).
 - **Upload requests on beta Steam clients** ([madoiscool](https://github.com/madoiscool/CloudRedirect)): messages are no longer cut short when the Steam version can't be detected, which dropped the filename from uploads.
 - **Achievements** ([madoiscool](https://github.com/madoiscool/CloudRedirect)): a newer achievement schema fetched by Steam is adopted instead of being overwritten with the cached one.
 - **Lua sync** ([MalucoPlayGamer](https://github.com/MalucoPlayGamer/CloudRedirect)): a lua you delete stays deleted instead of coming back from the cloud. Lua sync is off by default.
@@ -54,7 +53,7 @@ Each fix was checked against this fork first and only taken if the bug was prese
 
 ### Known issues
 
-- **Google Drive is unreliable.** CloudRedirect signs in to Google Drive with a shared public OAuth client that belongs to someone else. Google now limits that client to very few requests per minute per user, so uploads fail with `Quota exceeded … Units per minute per user` and saves may not sync. The backoff above reduces the errors but cannot remove the limit. **Use OneDrive, Cloudflare R2, an S3-compatible bucket or a local/mapped folder instead.**
+- **Google Drive is unreliable.** CloudRedirect signs in to Google Drive with a shared public OAuth client that belongs to someone else. Google now limits that client to very few requests per minute per user, so uploads fail with `Quota exceeded … Units per minute per user` and saves may not sync. Steam can also sit on "checking cloud status" when launching a game, and take a minute or more to exit. The backoff above reduces the errors but cannot remove the limit. **Use OneDrive, Cloudflare R2, an S3-compatible bucket or a local/mapped folder instead.**
 - **Achievement schema fetch is unavailable on Steam 1794536281.** Steam removed the type the resolver used to find it; the rest of CloudRedirect works without it.
 - **Linux packages still come from upstream.** The Flatpak repository and the Headcrab installer download the original project's builds, which don't include this fork's changes. To use the fork on Linux, build from source (see [LINUX64.md](LINUX64.md)).
 - **Linux:** before v2.6.8, `steamwebhelper` could crash and games wouldn't launch while the library was preloaded. v2.6.8 includes a fix that hasn't been tested on Linux yet. If it still happens, set the game's launch options to `env -u LD_PRELOAD %command%`.
