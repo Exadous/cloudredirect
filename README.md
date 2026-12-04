@@ -2,13 +2,43 @@
 
 ""Steam Cloud"" for 'lua' games.
 
-**This the only official source for CloudRedirect. Any other websites are not operated by me or are otherwise endorsed by this project. At least one of those fake sites was actively distributing malware!**
+> **This is a community-maintained fork of [crghofficial/cloudredirect](https://github.com/crghofficial/cloudredirect).** The original project has had no commits since October 2026, its open pull requests went unanswered for weeks, and the last release stopped working on current Steam builds. This fork collects those pull requests plus new fixes so CloudRedirect works again. See [What this fork changes](#what-this-fork-changes).
+>
+> The upstream author's warning still applies: **only download CloudRedirect from GitHub (this fork's [Releases](https://github.com/exadous/cloudredirect/releases) or the original repository). Other websites are not operated or endorsed by either project, and at least one fake site was distributing malware.**
 
 > ****This software is experimental and under active development.**** The underlying techniques are fairly insane. What this software tries to do is nuts to attempt. This software could damage your save files and probably will! It could overwrite your saves, cause weird conflicts, make your saves disappear, make you cry. Back up any saves you care about before using this software.
 
 But it probably won't. It's been very solid for a long time.
 
 >****Do not use this if you do not actively want cloud saves for "lua" games. If all you care about is the Steam Cloud error, disable Steam Cloud in properties for that game.****
+
+## What this fork changes
+
+Based on upstream `master` (v2.6.6 sources, last release v2.6.5). First fork release: **v2.6.7**.
+
+### Merged upstream pull requests
+
+- [#2](https://github.com/crghofficial/cloudredirect/pull/2) – Steam build 1792618285 support (engine offset derived at runtime, upload RPCs at vtable slot 4), user-added Auto-Cloud rules from `added-rules.json`, and the Cloud Status and Save Rules pages in the Windows app.
+- [#6](https://github.com/crghofficial/cloudredirect/pull/6) – Linux x86-64 Steam client support: SteamRT64 hooks, hardened startup/shutdown and hook rollback, Headcrab launcher integration, CLI install repair, ABI checks, Flatpak packaging and a CI build matrix. (Same code as The-J-01's `fix/linux-steamrt64` branch.)
+- [#7](https://github.com/crghofficial/cloudredirect/pull/7) – AArch64: resolve the `CUserRemoteStorage` cloud-enabled slot.
+
+### New in this fork
+
+- **Windows: Steam build 1794536281 support.** That Steam update broke CloudRedirect (crash on start, saves not redirected). The runtime resolver now copes with the new layout instead of relying on hardcoded offsets:
+  - `GetAppInfo` is found through its callers next to `GetSection`, since its first instruction changed.
+  - The `CProtoBufMsgBase` layout (it grew by 8 bytes) is detected at runtime, with a fallback that finds the message constructor/destructor when the old signatures no longer match. Message body, header, EMsg and connection offsets are derived from it, fixing a crash in the send hook.
+  - The logged-in user is found by calibrating the `CSteamEngine` user map at runtime (it moved from `0xCE0` to `0x10C8`), with memory checks before every read.
+  - The playtime sync wrapper is validated before it is written.
+- **Linux: Flatpak update check** no longer treats build metadata (`+...`) as part of the version, so the app stops offering updates it already has ([#3](https://github.com/crghofficial/cloudredirect/issues/3)).
+- **All providers: quota backoff.** When a provider rejects requests for quota/rate limits, every sync worker now backs off together (growing pauses of 5–30 s and wider spacing between API calls) instead of each worker retrying on its own and making it worse. The provider's rejection reason is written to the log.
+- **Updates come from this fork.** The Windows app's updater, the DLL's auto-update and the Releases links point to `exadous/cloudredirect`.
+
+### Known issues
+
+- **Google Drive is unreliable.** CloudRedirect signs in to Google Drive with a shared public OAuth client that belongs to someone else. Google now limits that client to very few requests per minute per user, so uploads fail with `Quota exceeded … Units per minute per user` and saves may not sync. The backoff above reduces the errors but cannot remove the limit. **Use OneDrive, Cloudflare R2, an S3-compatible bucket or a local/mapped folder instead.**
+- **Achievement schema fetch is unavailable on Steam 1794536281.** Steam removed the type the resolver used to find it; the rest of CloudRedirect works without it.
+- **Linux packages still come from upstream.** The Flatpak repository and the Headcrab installer download the original project's builds, which don't include this fork's changes. To use the fork on Linux, build from source (see [LINUX64.md](LINUX64.md)).
+- **Linux:** some users report that `steamwebhelper` crashes and games won't launch while the library is preloaded. Workaround: set the game's launch options to `env -u LD_PRELOAD %command%`.
 
 ## What it does
 
@@ -45,7 +75,7 @@ With more to come over time.
 
 ## Usage (Windows)
 
-Grab the latest release from the [Releases page](https://github.com/crghofficial/cloudredirect/releases).
+Grab the latest release from the [Releases page](https://github.com/exadous/cloudredirect/releases).
 
 Run the EXE. Pick your mode - STfixer mode for fixes to ST bugs, CloudRedirect mode for the good stuff. In Setup, hit 'Run All Patches'. Go to the Cloud Provider tab, select your provider. If it is a cloud provider, sign in to it.
 
