@@ -14,7 +14,7 @@ But it probably won't. It's been very solid for a long time.
 
 ## What this fork changes
 
-Based on upstream `master` (v2.6.6 sources, last release v2.6.5). First fork release: **v2.6.7**.
+Based on upstream `master` (v2.6.6 sources, last release v2.6.5). First fork release: **v2.6.7**; fixes from other community forks: **v2.6.8**.
 
 ### Merged upstream pull requests
 
@@ -30,15 +30,34 @@ Based on upstream `master` (v2.6.6 sources, last release v2.6.5). First fork rel
   - The logged-in user is found by calibrating the `CSteamEngine` user map at runtime (it moved from `0xCE0` to `0x10C8`), with memory checks before every read.
   - The playtime sync wrapper is validated before it is written.
 - **Linux: Flatpak update check** no longer treats build metadata (`+...`) as part of the version, so the app stops offering updates it already has ([#3](https://github.com/crghofficial/cloudredirect/issues/3)).
-- **All providers: quota backoff.** When a provider rejects requests for quota/rate limits, every sync worker now backs off together (growing pauses of 5–30 s and wider spacing between API calls) instead of each worker retrying on its own and making it worse. The provider's rejection reason is written to the log.
+- **All providers: quota backoff.** When a provider rejects requests for quota/rate limits, every sync worker now pauses together (1 s, doubling up to 30 s while rejections continue) instead of each worker retrying on its own and making it worse. The provider's rejection reason is written to the log.
 - **Updates come from this fork.** The Windows app's updater, the DLL's auto-update and the Releases links point to `exadous/cloudredirect`.
+
+### Ported from other community forks (v2.6.8)
+
+Each fix was checked against this fork first and only taken if the bug was present here. Commits keep their original authors.
+
+- **Playtime** ([Dankii14](https://github.com/Dankii14/cloudredirect/tree/fix/playtime-valve-case)):
+  - Playtime is imported even when Steam writes `"valve"` in lowercase in `localconfig.vdf`. Includes a regression test.
+  - Imported playtime is uploaded, so other PCs receive it.
+  - Playtime is reconciled after the cloud pull, not before.
+- **Google Drive** ([Crapy](https://github.com/Crapy/cloudredirect)): a failed lookup (rate limit, server error) is no longer treated as "missing", so it no longer creates duplicate folders, second copies of files or needless re-uploads. Includes a test. This replaces our own quota backoff with Crapy's, which treats a burst of rejections as one event.
+- **Failed uploads** ([Crapy](https://github.com/Crapy/cloudredirect)):
+  - Steam is told when a save upload fails, so it keeps the files pending and retries instead of showing them as synced.
+  - An upload cut off by Steam exiting is finished the next time Steam checks that game's cloud files.
+- **Upload requests on beta Steam clients** ([madoiscool](https://github.com/madoiscool/CloudRedirect)): messages are no longer cut short when the Steam version can't be detected, which dropped the filename from uploads.
+- **Achievements** ([madoiscool](https://github.com/madoiscool/CloudRedirect)): a newer achievement schema fetched by Steam is adopted instead of being overwritten with the cached one.
+- **Lua sync** ([MalucoPlayGamer](https://github.com/MalucoPlayGamer/CloudRedirect)): a lua you delete stays deleted instead of coming back from the cloud. Lua sync is off by default.
+- **Linux shutdown** ([Crapy](https://github.com/Crapy/cloudredirect)): provider retries stop when Steam exits, so a rate-limit backoff doesn't hold up Steam's exit. Windows keeps waiting, so the last save upload can finish.
+- **Linux `steamwebhelper` crash** ([Crapy](https://github.com/Crapy/cloudredirect), also [jayool](https://github.com/jayool/cloudredirect)): `LD_PRELOAD` is removed from the contained Steam client as soon as the library loads, before Steam starts its web helpers. Not yet tested on Linux in this fork.
+- **Windows CI** ([Dankii14](https://github.com/Dankii14/cloudredirect/tree/fix/playtime-valve-case)): builds the DLL and CLI and runs the tests on every push.
 
 ### Known issues
 
 - **Google Drive is unreliable.** CloudRedirect signs in to Google Drive with a shared public OAuth client that belongs to someone else. Google now limits that client to very few requests per minute per user, so uploads fail with `Quota exceeded … Units per minute per user` and saves may not sync. The backoff above reduces the errors but cannot remove the limit. **Use OneDrive, Cloudflare R2, an S3-compatible bucket or a local/mapped folder instead.**
 - **Achievement schema fetch is unavailable on Steam 1794536281.** Steam removed the type the resolver used to find it; the rest of CloudRedirect works without it.
 - **Linux packages still come from upstream.** The Flatpak repository and the Headcrab installer download the original project's builds, which don't include this fork's changes. To use the fork on Linux, build from source (see [LINUX64.md](LINUX64.md)).
-- **Linux:** some users report that `steamwebhelper` crashes and games won't launch while the library is preloaded. Workaround: set the game's launch options to `env -u LD_PRELOAD %command%`.
+- **Linux:** before v2.6.8, `steamwebhelper` could crash and games wouldn't launch while the library was preloaded. v2.6.8 includes a fix that hasn't been tested on Linux yet. If it still happens, set the game's launch options to `env -u LD_PRELOAD %command%`.
 
 ## What it does
 
