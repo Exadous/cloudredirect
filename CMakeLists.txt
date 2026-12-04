@@ -585,6 +585,21 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND (NOT LINUX_32BIT OR CMAKE_SIZEOF_VOID_
     add_test(NAME linux_stats_seed_shutdown_tests COMMAND linux_stats_seed_shutdown_tests)
     set_tests_properties(linux_stats_seed_shutdown_tests PROPERTIES TIMEOUT 3)
 
+    # Drive provider against a scripted transport: lookup errors never create
+    # duplicates, and rate limiting pauses every thread together.
+    add_executable(gdrive_provider_tests
+        tests/gdrive_provider_tests.cpp
+        src/common/cloud_provider_base.cpp
+        src/providers/google_drive.cpp
+        src/common/json.cpp
+        src/platform/linux/http_util.cpp)
+    target_include_directories(gdrive_provider_tests PRIVATE src/common src/providers src/platform/linux)
+    target_compile_definitions(gdrive_provider_tests PRIVATE _GLIBCXX_USE_CXX11_ABI=0)
+    target_compile_options(gdrive_provider_tests PRIVATE -UNDEBUG)
+    target_link_libraries(gdrive_provider_tests PRIVATE pthread)
+    add_test(NAME gdrive_provider_tests COMMAND gdrive_provider_tests)
+    set_tests_properties(gdrive_provider_tests PROPERTIES TIMEOUT 60)
+
     add_library(linux_notify_fixture SHARED tests/linux_notify_fixture.c)
     set_target_properties(linux_notify_fixture PROPERTIES OUTPUT_NAME notify SOVERSION 4
         LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/notify-fixture")

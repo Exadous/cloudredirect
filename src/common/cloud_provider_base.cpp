@@ -56,59 +56,58 @@ static uint64_t SteadyNowMs() {
     return (uint64_t)duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
 }
 
+void CloudProviderBase::NoteRateLimited() {
+    const uint64_t now = SteadyNowMs();
+    // Rejections of requests sent before the current pause began are the same
+    // event, not a new one: only escalate once the previous pause has ended.
+    uint32_t pause = m_cooldownMs.load(std::memory_order_acquire);
+    if (now >= m_cooldownUntilTick.load(std::memory_order_acquire)) {
+        uint32_t next;
+        do {
+            next = pause ? (std::min)(pause * 2, kMaxCooldownMs) : kMinCooldownMs;
+        } while (!m_cooldownMs.compare_exchange_weak(pause, next,
+                     std::memory_order_acq_rel, std::memory_order_acquire));
+        if (next != pause)
+            LOG("%s Rate limited: pausing all requests for %u ms", LogTag(), next);
+        pause = next;
+    }
+    if (!pause) pause = kMinCooldownMs;
+    const uint64_t until = now + pause;
+    uint64_t current = m_cooldownUntilTick.load(std::memory_order_acquire);
+    while (current < until &&
+           !m_cooldownUntilTick.compare_exchange_weak(current, until,
+               std::memory_order_acq_rel, std::memory_order_acquire)) {}
+}
+
+void CloudProviderBase::NoteRequestSucceeded() {
+    m_cooldownMs.store(0, std::memory_order_release);
+}
+
 void CloudProviderBase::ThrottleApiCall() {
     using namespace std::chrono;
+    // Wait out a shared rate-limit pause first (not at shutdown: exit must not
+    // wait up to 30 s; requests then fail fast instead).
+    for (;;) {
+        if (CloudProviderStop::Requested()) break;
+        const uint64_t until = m_cooldownUntilTick.load(std::memory_order_acquire);
+        const uint64_t now = SteadyNowMs();
+        if (now >= until) break;
+        std::this_thread::sleep_for(milliseconds((std::min)(until - now, (uint64_t)250)));
+    }
     uint64_t desired, last;
     do {
         last = m_lastApiCallTick.load(std::memory_order_acquire);
-        uint64_t now = SteadyNowMs();
-        // Base 60ms spacing (~16 req/s), widened after quota rejections.
-        uint64_t spacing = m_apiSpacingMs.load(std::memory_order_relaxed);
-        desired = (last != 0 && now < last + spacing) ? last + spacing : now;
-        uint64_t cooldown = m_apiCooldownUntilTick.load(std::memory_order_relaxed);
-        if (desired < cooldown) desired = cooldown;
+        uint64_t now = (uint64_t)duration_cast<milliseconds>(
+            steady_clock::now().time_since_epoch()).count();
+        // 100 ms min spacing (10 req/s), at Google's ~10 req/s soft limit;
+        // 60 ms (~16 req/s) kept the account rate limited during large syncs.
+        desired = (last != 0 && now < last + 100) ? last + 100 : now;
     } while (!m_lastApiCallTick.compare_exchange_weak(last, desired,
                 std::memory_order_acq_rel, std::memory_order_acquire));
     uint64_t now = (uint64_t)duration_cast<milliseconds>(
         steady_clock::now().time_since_epoch()).count();
     if (now < desired)
         std::this_thread::sleep_for(milliseconds(desired - now));
-}
-
-void CloudProviderBase::NoteRateLimited() {
-    g_rateLimitHits.fetch_add(1, std::memory_order_relaxed);
-    uint32_t streak = m_rateLimitStreak.fetch_add(1, std::memory_order_relaxed) + 1;
-
-    uint32_t spacing = m_apiSpacingMs.load(std::memory_order_relaxed);
-    uint32_t widened = spacing * 2 > kMaxApiSpacingMs ? kMaxApiSpacingMs : spacing * 2;
-    while (widened > spacing &&
-           !m_apiSpacingMs.compare_exchange_weak(spacing, widened, std::memory_order_relaxed)) {
-        widened = spacing * 2 > kMaxApiSpacingMs ? kMaxApiSpacingMs : spacing * 2;
-    }
-
-    // Quotas are counted per minute: pause every caller, growing with the
-    // streak of consecutive rejections (5s, 10s, 20s, then 30s).
-    uint64_t pauseMs = 5000ull << (streak > 3 ? 3 : streak - 1);
-    if (pauseMs > 30000) pauseMs = 30000;
-    uint64_t until = SteadyNowMs() + pauseMs;
-    uint64_t cur = m_apiCooldownUntilTick.load(std::memory_order_relaxed);
-    while (until > cur &&
-           !m_apiCooldownUntilTick.compare_exchange_weak(cur, until, std::memory_order_relaxed)) {}
-    if (until > cur)
-        LOG("%s Quota hit (streak %u): pausing API calls %llums, spacing now %ums",
-            LogTag(), streak, (unsigned long long)pauseMs,
-            m_apiSpacingMs.load(std::memory_order_relaxed));
-}
-
-void CloudProviderBase::NoteApiSuccess() {
-    m_rateLimitStreak.store(0, std::memory_order_relaxed);
-    uint32_t spacing = m_apiSpacingMs.load(std::memory_order_relaxed);
-    while (spacing > kBaseApiSpacingMs) {
-        uint32_t narrowed = spacing - spacing / 8;
-        if (narrowed < kBaseApiSpacingMs) narrowed = kBaseApiSpacingMs;
-        if (m_apiSpacingMs.compare_exchange_weak(spacing, narrowed, std::memory_order_relaxed))
-            break;
-    }
 }
 
 // ── Token lifecycle ────────────────────────────────────────────────────────
@@ -312,18 +311,19 @@ HttpResp CloudProviderBase::ApiRequest(const char* method, const std::string& pa
         bool rateLimited = IsRateLimited(lastResp.status, lastResp.body);
         bool timedOut = (lastResp.status == 0);
         if (!rateLimited && !timedOut) {
-            NoteApiSuccess();
+            NoteRequestSucceeded();
             return lastResp;
         }
         if (rateLimited) {
+            g_rateLimitHits.fetch_add(1, std::memory_order_relaxed);
             NoteRateLimited();
             // The provider's error text says which quota tripped (per user vs
             // per OAuth project). Log it at most once a minute.
             static std::atomic<int64_t> s_lastReasonLog{0};
-            int64_t now = static_cast<int64_t>(time(nullptr));
-            int64_t last = s_lastReasonLog.load(std::memory_order_relaxed);
-            if (now - last >= 60 &&
-                s_lastReasonLog.compare_exchange_strong(last, now, std::memory_order_relaxed)) {
+            int64_t nowSec = static_cast<int64_t>(time(nullptr));
+            int64_t lastSec = s_lastReasonLog.load(std::memory_order_relaxed);
+            if (nowSec - lastSec >= 60 &&
+                s_lastReasonLog.compare_exchange_strong(lastSec, nowSec, std::memory_order_relaxed)) {
                 std::string excerpt = lastResp.body.substr(0, 400);
                 for (char& c : excerpt)
                     if (c == '\r' || c == '\n') c = ' ';
