@@ -52,6 +52,9 @@ static std::atomic<bool> g_initialized{false};
 static std::atomic<bool> g_shuttingDown{true};
 static std::atomic<int>  g_hookRefCount{0};
 static std::atomic<bool> g_statsSyncEnabled{true}; // set false by config before any stats init
+// True once the GamesPlayed send observer is patched in. Without it (always on
+// x86-64) playtime sessions follow the Cloud launch/exit RPCs instead.
+static std::atomic<bool> g_gamesPlayedObserverActive{false};
 
 // Tracked (not detached) playtime poller; joined at shutdown to avoid UAF on torn-down statics.
 static std::thread g_cloudPollerThread;
@@ -391,8 +394,10 @@ bool CloudHooks::InstallGamesPlayedObserver(uintptr_t steamclientBase, size_t st
     // Always install -- runs before config sets the toggles; per-message paths
     // already check the live toggle (matches Windows).
     GamesPlayedHook::SetSerializer(&SerializeBodyTL);
-    if (!GamesPlayedHook::Install(steamclientBase, steamclientSize) && !GamesPlayedHook::Remove())
+    const bool observerInstalled = GamesPlayedHook::Install(steamclientBase, steamclientSize);
+    if (!observerInstalled && !GamesPlayedHook::Remove())
         return false;
+    g_gamesPlayedObserverActive.store(observerInstalled, std::memory_order_release);
 
     if (LivePlaytime::Resolve(steamclientBase, steamclientSize, g_parseFromArray) &&
         !LivePlaytime::InstallUserCapture() && !LivePlaytime::RemoveUserCapture())
@@ -402,11 +407,47 @@ bool CloudHooks::InstallGamesPlayedObserver(uintptr_t steamclientBase, size_t st
 #endif
 }
 
+// Playtime without the GamesPlayed observer: Steam sends Cloud.SignalAppLaunchIntent
+// before every launch of a cloud app and Cloud.SignalAppExitSyncDone after the
+// game exits, and both pass through hooks that work on x86-64.
+static bool RpcPlaytimeSessions(uint32_t appId) {
+    return !g_gamesPlayedObserverActive.load(std::memory_order_acquire) &&
+           g_statsSyncEnabled.load(std::memory_order_relaxed) &&
+           MetadataSync::syncPlaytime.load(std::memory_order_relaxed) &&
+           CloudIntercept::IsNamespaceApp(appId);
+}
+
+static void StartRpcPlaytimeSession(uint32_t appId) {
+    if (!RpcPlaytimeSessions(appId)) return;
+    // An open session here never saw its ExitSyncDone, so the launch was cancelled
+    // or failed (a real exit always sends one). Drop it rather than count the gap
+    // up to this launch. Steam's own counter, imported from localconfig.vdf at the
+    // next start, still covers any minutes this misses.
+    if (StatsStore::DiscardSession(appId))
+        LOG("[Stats] App %u: dropped a session that never reached exit sync", appId);
+    StatsStore::StartSession(appId);
+}
+
+static void EndRpcPlaytimeSession(uint32_t appId) {
+    if (!RpcPlaytimeSessions(appId)) return;
+    // Off Steam's thread: EndSession writes to disk and queues a cloud push.
+    std::thread([appId] {
+        CloudStorage::InflightSyncScope guard;
+        if (!guard.entered) return;  // shutting down; StatsHandlers::Shutdown flushes
+        StatsStore::EndSession(appId);
+    }).detach();
+}
+
 static std::optional<CloudIntercept::RpcResult> DispatchCloudRpc(
     const char* method, uint32_t appId, const std::vector<PB::Field>& reqBody) {
     using namespace CloudIntercept;
     if (strcmp(method, RPC_GET_CHANGELIST) == 0)    return HandleGetChangelist(appId, reqBody);
-    if (strcmp(method, RPC_LAUNCH_INTENT) == 0)     return HandleLaunchIntent(appId, reqBody);
+    if (strcmp(method, RPC_LAUNCH_INTENT) == 0) {
+        RpcResult result = HandleLaunchIntent(appId, reqBody);
+        if (result.eresult == kEResultOK)
+            StartRpcPlaytimeSession(appId);
+        return result;
+    }
     if (strcmp(method, RPC_SUSPEND_SESSION) == 0)   return HandleSuspendSession(appId, reqBody);
     if (strcmp(method, RPC_RESUME_SESSION) == 0)    return HandleResumeSession(appId, reqBody);
     if (strcmp(method, RPC_QUOTA_USAGE) == 0)       return HandleQuotaUsage(appId, reqBody);
@@ -926,6 +967,7 @@ extern "C" int hook_NotificationDirect(void* pThis, const char* methodName, void
                 CloudStorage::ReleaseCloudSession(accountId, appId, clientId);
             }).detach();
         }
+        EndRpcPlaytimeSession(appId);
         LOG("[Hook-Notif] %s app=%u: letting Steam process internally", methodName, appId);
         return origFn(pThis, methodName, body, flags);
     }

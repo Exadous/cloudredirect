@@ -2414,6 +2414,11 @@ void EndSession(uint32_t appId) {
     PushAccountBlobIfDirty();
 }
 
+bool DiscardSession(uint32_t appId) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    return g_activeSessions.erase(appId) != 0;
+}
+
 PlaytimeData GetPlaytime(uint32_t appId) {
     std::lock_guard<std::mutex> lock(g_mutex);
     AppStats& stats = GetOrCreateLocked(appId);   // seed before read
