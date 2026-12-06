@@ -1,6 +1,8 @@
 #include "live_playtime.h"
 #include "log.h"
 #include "memory_protection.h"
+#include "protobuf.h"
+#include "vtable_hook.h"
 
 #include <atomic>
 #include <cstring>
@@ -14,16 +16,303 @@
 namespace LivePlaytime {
 
 #if defined(__x86_64__)
-// Live playtime injection targets the 32-bit CUser/CProtoBufMsg ABI.
-// Stub out on x86-64 to match GamesPlayedHook and avoid compiling dead i386 detours.
-bool Resolve(uintptr_t, size_t, ParseFromArrayFn) { return false; }
-bool InstallUserCapture() { return false; }
+// x86-64: no detours. Steam's GetLastPlayedTimes job sends through the
+// CClientUnifiedServiceTransport embedded in CUser and then calls the writer
+//   uint32 writer(CUser*, Game** games, int count)
+// which, per game, calls CUser::SetAppLastPlayedTime (callback 1020070) and,
+// when playtime_forever is present, updates the minutes-played record
+// (callback 1020046). We reach the same writer:
+//   - writer:  found by pattern (the setter's "cmp esi,0x301" + "mov esi,1020070";
+//              the writer is the setter caller that also loads 1020046)
+//   - CUser:   the slot-5 transport `this` seen for Player.ClientGetLastPlayedTimes
+//              lies inside CUser; walk back to the object whose RTTI is "5CUser"
+//   - layout:  the writer reads only plain fields of each Game; their offsets are
+//              confirmed against Steam's own parsed startup response before use
+// Until all three are known, nothing is written.
+
+// CPlayer_GetLastPlayedTimes_Response: RepeatedPtrField<Game> games.
+static constexpr size_t RESP_OFF_GAMES_COUNT = 0x18;   // int current_size
+static constexpr size_t RESP_OFF_GAMES_REP   = 0x20;   // Rep* (elements at +8)
+// CPlayer_GetLastPlayedTimes_Response_Game fields the writer reads.
+static constexpr size_t GAME_OFF_HASBITS = 0x10;   // bit 0x8: playtime_forever present
+static constexpr size_t GAME_OFF_APPID   = 0x18;
+static constexpr size_t GAME_OFF_LAST    = 0x1C;   // last_playtime
+static constexpr size_t GAME_OFF_2WEEKS  = 0x20;   // playtime_2weeks
+static constexpr size_t GAME_OFF_FOREVER = 0x24;   // playtime_forever
+static constexpr size_t GAME_FAKE_SIZE   = 0x100;  // zeroed; covers every offset read
+static constexpr uint32_t HASBIT_FOREVER = 0x8;
+
+using WriterFn64 = uint32_t(*)(void* user, void** games, int count);
+
+static WriterFn64 g_writer64 = nullptr;
+static uintptr_t g_scBase = 0;
+static size_t g_scSize = 0;
+static std::atomic<uintptr_t> g_user64{0};
+static std::atomic<bool> g_userScanDone{false};
+static std::atomic<bool> g_layoutChecked{false};
+static std::atomic<bool> g_layoutOk{false};
+static std::atomic<uint32_t> g_hasBits{0};
+
+static bool InSteamclient(uintptr_t p) {
+    return p >= g_scBase && p < g_scBase + g_scSize;
+}
+
+template <typename T>
+static bool ReadAt(uintptr_t addr, T& out) {
+    return VtableHook::ReadMemory(reinterpret_cast<const void*>(addr), &out, sizeof(T));
+}
+
+static const uint8_t* Find(const uint8_t* p, const uint8_t* end,
+                           const uint8_t* needle, size_t len) {
+    for (; p + len <= end; ++p)
+        if (p[0] == needle[0] && memcmp(p, needle, len) == 0) return p;
+    return nullptr;
+}
+
+// Functions are 16-byte aligned and preceded by int3 padding.
+static const uint8_t* FuncStart(const uint8_t* p, const uint8_t* lo, size_t maxBack) {
+    for (const uint8_t* q = p - 1; q >= lo && q + maxBack >= p; --q) {
+        if (*q == 0xCC) {
+            const uint8_t* start = q + 1;
+            return ((uintptr_t)start & 0xF) == 0 ? start : nullptr;
+        }
+    }
+    return nullptr;
+}
+
+bool Resolve(uintptr_t base, size_t size, ParseFromArrayFn) {
+    std::vector<VtableHook::MappedRange> ranges;
+    uintptr_t cachedBase = 0;
+    size_t cachedSize = 0;
+    if (!VtableHook::GetCachedSteamclient(cachedBase, cachedSize, ranges) || ranges.empty()) {
+        LOG("[Stats] LivePlaytime: steamclient ranges unavailable -- live push disabled");
+        return false;
+    }
+    g_scBase = base ? base : cachedBase;
+    g_scSize = size ? size : cachedSize;
+
+    static const uint8_t kCmpEsi301[]  = {0x81, 0xFE, 0x01, 0x03, 0x00, 0x00};  // cmp esi,0x301
+    static const uint8_t kCbLastPlayed[] = {0xBE, 0xA6, 0x90, 0x0F, 0x00};      // mov esi,1020070
+    static const uint8_t kCbMinutes[]    = {0xBE, 0x8E, 0x90, 0x0F, 0x00};      // mov esi,1020046
+
+    // 1) CUser::SetAppLastPlayedTime: early "cmp esi,0x301" + callback 1020070.
+    const uint8_t* setter = nullptr;
+    int setterHits = 0;
+    for (const auto& r : ranges) {
+        if (!r.executable) continue;
+        const uint8_t* lo = (const uint8_t*)r.start;
+        const uint8_t* hi = (const uint8_t*)r.end;
+        for (const uint8_t* p = lo; (p = Find(p, hi, kCmpEsi301, sizeof(kCmpEsi301))); ++p) {
+            const uint8_t* winEnd = (p + 0x140 < hi) ? p + 0x140 : hi;
+            if (!Find(p, winEnd, kCbLastPlayed, sizeof(kCbLastPlayed))) continue;
+            const uint8_t* start = FuncStart(p, lo, 0x40);
+            if (!start) continue;
+            if (start != setter) { setter = start; ++setterHits; }
+        }
+    }
+    if (setterHits != 1) {
+        LOG("[Stats] LivePlaytime: SetAppLastPlayedTime not found uniquely (%d) -- live push disabled",
+            setterHits);
+        return false;
+    }
+
+    // 2) Writer: the setter caller that also posts callback 1020046 shortly after.
+    const uint8_t* writer = nullptr;
+    int writerHits = 0;
+    for (const auto& r : ranges) {
+        if (!r.executable) continue;
+        const uint8_t* lo = (const uint8_t*)r.start;
+        const uint8_t* hi = (const uint8_t*)r.end;
+        for (const uint8_t* p = lo; p + 5 <= hi; ++p) {
+            if (*p != 0xE8) continue;
+            int32_t rel;
+            memcpy(&rel, p + 1, 4);
+            if (p + 5 + rel != setter) continue;
+            const uint8_t* winEnd = (p + 0x240 < hi) ? p + 0x240 : hi;
+            if (!Find(p, winEnd, kCbMinutes, sizeof(kCbMinutes))) continue;
+            const uint8_t* start = FuncStart(p, lo, 0x100);
+            if (!start || start[0] != 0x41 || start[1] != 0x57) continue;  // push r15
+            if (start != writer) { writer = start; ++writerHits; }
+        }
+    }
+    if (writerHits != 1) {
+        LOG("[Stats] LivePlaytime: playtime writer not found uniquely (%d) -- live push disabled",
+            writerHits);
+        return false;
+    }
+
+    g_writer64 = reinterpret_cast<WriterFn64>(const_cast<uint8_t*>(writer));
+    LOG("[Stats] LivePlaytime: SetAppLastPlayedTime @ +0x%zx, writer @ +0x%zx",
+        (size_t)((uintptr_t)setter - g_scBase), (size_t)((uintptr_t)writer - g_scBase));
+    return true;
+}
+
+// No detour on x86-64: CUser comes from NoteTransport().
+bool InstallUserCapture() { return g_writer64 != nullptr; }
 bool RemoveUserCapture() { return true; }
-bool Ready() { return false; }
-void Apply(const std::vector<uint8_t>&) {}
-void Queue(const std::vector<uint8_t>&) {}
-void DrainOnNetThread() {}
+
+void NoteTransport(void* transport) {
+    if (!g_writer64 || !transport) return;
+    if (g_userScanDone.exchange(true, std::memory_order_acq_rel)) return;
+    static const char kName[] = "5CUser";
+    const uintptr_t t = reinterpret_cast<uintptr_t>(transport);
+    for (uintptr_t k = 0; k <= 0x4000 && k <= t; k += 8) {
+        uintptr_t obj = t - k, vt = 0, ti = 0, namePtr = 0;
+        if (!ReadAt(obj, vt) || !InSteamclient(vt)) continue;
+        if (!ReadAt(vt - 8, ti) || !InSteamclient(ti)) continue;
+        if (!ReadAt(ti + 8, namePtr) || !InSteamclient(namePtr)) continue;
+        char name[sizeof(kName)] = {};
+        if (!VtableHook::ReadMemory(reinterpret_cast<const void*>(namePtr), name, sizeof(name)))
+            continue;
+        if (memcmp(name, kName, sizeof(kName)) != 0) continue;
+        g_user64.store(obj, std::memory_order_release);
+        LOG("[Stats] LivePlaytime: CUser at transport-0x%zx", (size_t)k);
+        return;
+    }
+    LOG("[Stats] LivePlaytime: no CUser found behind the service transport -- live push disabled");
+}
+
+void VerifyLayout(void* response, const std::vector<uint8_t>& ourGames) {
+    if (!g_writer64 || !response || g_layoutChecked.load(std::memory_order_acquire)) return;
+
+    struct Expect { uint32_t last, twoWeeks, forever; };
+    std::vector<std::pair<uint32_t, Expect>> expected;
+    for (const auto& f : PB::Parse(ourGames.data(), ourGames.size())) {
+        if (f.fieldNum != 1 || f.wireType != PB::LengthDelimited) continue;
+        auto g = PB::Parse(f.data, f.dataLen);
+        auto* app = PB::FindField(g, 1);
+        if (!app) continue;
+        auto val = [&](uint32_t n) -> uint32_t {
+            auto* x = PB::FindField(g, n);
+            return x ? (uint32_t)x->varintVal : 0;
+        };
+        expected.push_back({(uint32_t)app->varintVal, {val(2), val(3), val(4)}});
+    }
+    if (expected.empty()) return;
+
+    const uintptr_t resp = reinterpret_cast<uintptr_t>(response);
+    int32_t count = 0;
+    uintptr_t rep = 0;
+    if (!ReadAt(resp + RESP_OFF_GAMES_COUNT, count) || !ReadAt(resp + RESP_OFF_GAMES_REP, rep) ||
+        count <= 0 || count > 100000 || !rep) {
+        LOG("[Stats] LivePlaytime: layout check failed (games count=%d) -- live push disabled", count);
+        g_layoutChecked.store(true, std::memory_order_release);
+        return;
+    }
+    for (int32_t i = 0; i < count; ++i) {
+        uintptr_t game = 0;
+        uint32_t hb = 0, app = 0, last = 0, twoWeeks = 0, forever = 0;
+        if (!ReadAt(rep + 8 + (uintptr_t)i * 8, game) || !game) continue;
+        if (!ReadAt(game + GAME_OFF_APPID, app)) continue;
+        for (const auto& [appId, e] : expected) {
+            if (app != appId) continue;
+            if (!ReadAt(game + GAME_OFF_HASBITS, hb) || !ReadAt(game + GAME_OFF_LAST, last) ||
+                !ReadAt(game + GAME_OFF_2WEEKS, twoWeeks) || !ReadAt(game + GAME_OFF_FOREVER, forever))
+                continue;
+            const bool ok = last == e.last && twoWeeks == e.twoWeeks && forever == e.forever &&
+                            (hb & HASBIT_FOREVER) != 0;
+            g_layoutChecked.store(true, std::memory_order_release);
+            if (ok) {
+                g_hasBits.store(hb, std::memory_order_relaxed);
+                g_layoutOk.store(true, std::memory_order_release);
+                LOG("[Stats] LivePlaytime: Game layout confirmed on app %u (has-bits 0x%x)", app, hb);
+            } else {
+                LOG("[Stats] LivePlaytime: Game layout mismatch on app %u (last %u/%u, 2wks %u/%u, "
+                    "total %u/%u, has-bits 0x%x) -- live push disabled", app, last, e.last,
+                    twoWeeks, e.twoWeeks, forever, e.forever, hb);
+            }
+            return;
+        }
+    }
+}
+
+bool Ready() {
+    return g_writer64 && g_user64.load(std::memory_order_acquire) != 0 &&
+           g_layoutOk.load(std::memory_order_acquire);
+}
+
+// Crash guard, as on i386: a fault inside the writer skips the update.
+static sigjmp_buf g_jmp64;
+static volatile sig_atomic_t g_inCall64 = 0;
+static void CrashHandler64(int sig) {
+    if (g_inCall64) siglongjmp(g_jmp64, sig);
+    raise(sig);
+}
+
+void Apply(const std::vector<uint8_t>& respBody) {
+    if (respBody.empty() || !Ready()) return;
+
+    struct alignas(16) FakeGame { uint8_t bytes[GAME_FAKE_SIZE]; };
+    std::vector<FakeGame> games;
+    for (const auto& f : PB::Parse(respBody.data(), respBody.size())) {
+        if (f.fieldNum != 1 || f.wireType != PB::LengthDelimited) continue;
+        auto g = PB::Parse(f.data, f.dataLen);
+        auto* app = PB::FindField(g, 1);
+        if (!app || app->varintVal == 0) continue;
+        auto val = [&](uint32_t n) -> uint32_t {
+            auto* x = PB::FindField(g, n);
+            return x ? (uint32_t)x->varintVal : 0;
+        };
+        FakeGame fg{};
+        auto put = [&](size_t off, uint32_t v) { memcpy(fg.bytes + off, &v, sizeof(v)); };
+        put(GAME_OFF_HASBITS, g_hasBits.load(std::memory_order_relaxed));
+        put(GAME_OFF_APPID, (uint32_t)app->varintVal);
+        put(GAME_OFF_LAST, val(2));
+        put(GAME_OFF_2WEEKS, val(3));
+        put(GAME_OFF_FOREVER, val(4));
+        games.push_back(fg);
+    }
+    if (games.empty()) return;
+    std::vector<void*> ptrs;
+    ptrs.reserve(games.size());
+    for (auto& g : games) ptrs.push_back(g.bytes);
+
+    struct sigaction sa = {}, oldSegv = {}, oldBus = {};
+    sa.sa_handler = CrashHandler64;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = SA_RESETHAND;
+    sigaction(SIGSEGV, &sa, &oldSegv);
+    sigaction(SIGBUS, &sa, &oldBus);
+    g_inCall64 = 1;
+    if (sigsetjmp(g_jmp64, 1) == 0) {
+        g_writer64(reinterpret_cast<void*>(g_user64.load(std::memory_order_acquire)),
+                   ptrs.data(), (int)ptrs.size());
+        g_inCall64 = 0;
+        LOG("[Stats] LivePlaytime::Apply: pushed %zu game(s) to live client map", ptrs.size());
+    } else {
+        g_inCall64 = 0;
+        g_layoutOk.store(false, std::memory_order_release);  // never retry a faulting layout
+        LOG("[Stats] LivePlaytime::Apply crashed in steamclient writer -- live push disabled");
+    }
+    sigaction(SIGSEGV, &oldSegv, nullptr);
+    sigaction(SIGBUS, &oldBus, nullptr);
+}
+
+static std::queue<std::vector<uint8_t>> g_queue64;
+static std::mutex g_queueMutex64;
+
+void Queue(const std::vector<uint8_t>& respBody) {
+    if (respBody.empty()) return;
+    std::lock_guard<std::mutex> lock(g_queueMutex64);
+    g_queue64.push(respBody);
+}
+
+void DrainOnNetThread() {
+    if (!Ready()) return;
+    std::vector<std::vector<uint8_t>> batch;
+    {
+        std::lock_guard<std::mutex> lock(g_queueMutex64);
+        while (!g_queue64.empty()) {
+            batch.push_back(std::move(g_queue64.front()));
+            g_queue64.pop();
+        }
+    }
+    for (auto& body : batch)
+        Apply(body);
+}
 #else
+void NoteTransport(void*) {}
+void VerifyLayout(void*, const std::vector<uint8_t>&) {}
 
 // Resolved steamclient.so entry points (file offsets from IDA, base added at
 // runtime; sig-scanned below).

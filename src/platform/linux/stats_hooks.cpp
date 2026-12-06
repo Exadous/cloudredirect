@@ -4,6 +4,7 @@
 #include "cloud_intercept.h"
 #include "protobuf.h"
 #include "log.h"
+#include "live_playtime.h"
 
 #include <cstring>
 
@@ -87,8 +88,10 @@ void MergeLastPlayedTimes(const char* methodName, void* request, void* response)
         }
     }
 
-    if (added > 0 && g_parse(response, merged.Data().data(), merged.Size()))
+    if (added > 0 && g_parse(response, merged.Data().data(), merged.Size())) {
         LOG("[Stats] GetLastPlayedTimes: appended %zu local game(s) to server response", added);
+        LivePlaytime::VerifyLayout(response, ours.body.Data());
+    }
 }
 
 } // namespace StatsHooks
