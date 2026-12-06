@@ -112,6 +112,14 @@ CloudIntercept::RpcResult HandleGetLastPlayedTimes(const std::vector<PB::Field>&
     auto* minField = PB::FindField(reqBody, 1);
     if (minField) minLastPlayed = (uint32_t)minField->varintVal;
 
+    // Steam asks once at startup, often before SeedApps has pulled the cloud
+    // blob. Answering early hides other devices' playtime until the next live
+    // push, and the x86-64 Linux client has none, so it stayed hidden until
+    // Steam restarted. Wait like GetUserStats does.
+    if (MetadataSync::syncPlaytime.load(std::memory_order_relaxed) &&
+        !StatsStore::WaitForSeed(10000))
+        LOG("[Stats] GetLastPlayedTimes: seed timed out after 10 s");
+
     PB::Writer resp;
     size_t emitted = 0;
 

@@ -163,6 +163,8 @@ void CaptureNativeUnlocksFrom(uint32_t appId, uint32_t nativeAppId);
 // Playtime tracking
 void StartSession(uint32_t appId);
 void EndSession(uint32_t appId);
+// Drop an open session without counting it. Returns true if one was open.
+bool DiscardSession(uint32_t appId);
 PlaytimeData GetPlaytime(uint32_t appId);
 uint32_t GetDiskAccountId();
 
