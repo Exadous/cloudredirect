@@ -1625,7 +1625,20 @@ static bool InjectLegacyUserStatsResponse(uint64_t jobIdTarget, uint32_t appId,
 // Feed synthesized GetLastPlayedTimes response to Steam's writer (sub_1389C7930).
 // Direct-write: NotifyLastPlayedTimes#1 isn't in GMapJobTypesByName. Net thread only.
 static void ApplyLastPlayedUpdate(const std::vector<uint8_t>& respBody) {
-    if (!g_parseFromArray || respBody.empty()) return;
+    if (respBody.empty()) return;
+    // g_parseFromArray is set when the service-method vtable hook installs. The
+    // third-party path never installs it, which made every push a silent no-op;
+    // use the resolver's address, with the same prologue check.
+    ParseFromArrayFn parse = g_parseFromArray;
+    if (!parse) {
+        auto candidate = (ParseFromArrayFn)SC_RESOLVE(parseFromArray);
+        if (candidate && LooksLikeFunctionPrologue(reinterpret_cast<const uint8_t*>(candidate)))
+            parse = candidate;
+    }
+    if (!parse) {
+        LOG("[Stats] ApplyLastPlayedUpdate: skipped (ParseFromArray not resolved)");
+        return;
+    }
 
     uintptr_t pUser = FindCurrentUser();
     if (!pUser) {
@@ -1670,7 +1683,7 @@ static void ApplyLastPlayedUpdate(const std::vector<uint8_t>& respBody) {
             return;
         }
 
-        if (!g_parseFromArray((void*)inner, (const char*)respBody.data(), (int)respBody.size())) {
+        if (!parse((void*)inner, (const char*)respBody.data(), (int)respBody.size())) {
             LOG("[Stats] ApplyLastPlayedUpdate: ParseFromArray failed (%zu bytes)", respBody.size());
             msgDtor(wrapper);
             return;
