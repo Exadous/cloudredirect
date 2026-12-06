@@ -1552,7 +1552,20 @@ static bool InjectLegacyUserStatsResponse(uint64_t jobIdTarget, uint32_t appId,
 // Feed synthesized GetLastPlayedTimes response to Steam's writer (sub_1389C7930).
 // Direct-write: NotifyLastPlayedTimes#1 isn't in GMapJobTypesByName. Net thread only.
 static void ApplyLastPlayedUpdate(const std::vector<uint8_t>& respBody) {
-    if (!g_parseFromArray || respBody.empty()) return;
+    if (respBody.empty()) return;
+    // g_parseFromArray is set when the service-method vtable hook installs. The
+    // third-party path never installs it, which made every push a silent no-op;
+    // use the resolver's address, with the same prologue check.
+    ParseFromArrayFn parse = g_parseFromArray;
+    if (!parse) {
+        auto candidate = (ParseFromArrayFn)SC_RESOLVE(parseFromArray);
+        if (candidate && LooksLikeFunctionPrologue(reinterpret_cast<const uint8_t*>(candidate)))
+            parse = candidate;
+    }
+    if (!parse) {
+        LOG("[Stats] ApplyLastPlayedUpdate: skipped (ParseFromArray not resolved)");
+        return;
+    }
 
     uintptr_t pUser = FindCurrentUser();
     if (!pUser) {
@@ -1597,7 +1610,7 @@ static void ApplyLastPlayedUpdate(const std::vector<uint8_t>& respBody) {
             return;
         }
 
-        if (!g_parseFromArray((void*)inner, (const char*)respBody.data(), (int)respBody.size())) {
+        if (!parse((void*)inner, (const char*)respBody.data(), (int)respBody.size())) {
             LOG("[Stats] ApplyLastPlayedUpdate: ParseFromArray failed (%zu bytes)", respBody.size());
             msgDtor(wrapper);
             return;
@@ -2720,6 +2733,25 @@ void SetNeedsSeed(bool v) {
     g_needsSeed.store(v, std::memory_order_release);
 }
 
+// After the startup seed: push apps where the cloud (another PC) is ahead of
+// what Steam has locally. Steam's playtime writer applies both the minutes and
+// the last-played time. The 60 s poller only pushes later cloud changes, so
+// without this a session played elsewhere showed only after the next live push.
+static void SeedAndPushAhead(const std::vector<uint32_t>& apps) {
+    StatsStore::SeedApps(apps);
+    if (g_shuttingDown.load(std::memory_order_acquire)) return;
+    const bool playtimeOn = g_cloudSaveOnly.load(std::memory_order_relaxed)
+        ? MetadataSync::syncPlaytime.load(std::memory_order_relaxed)
+        : MetadataSync::PlaytimeEnabled();
+    if (!playtimeOn) return;
+    auto ahead = StatsStore::AppsAheadOfSteam(apps);
+    if (ahead.empty()) return;
+    PB::Writer body = StatsHandlers::BuildLastPlayedNotificationBody(ahead);
+    if (body.Size() == 0) return;
+    QueueLastPlayedUpdate(body.Data());
+    LOG("[Stats] Queued startup playtime push for %zu app(s) ahead of Steam", ahead.size());
+}
+
 void TriggerDeferredSeed(const std::vector<uint32_t>& apps) {
     if (!g_needsSeed.exchange(false, std::memory_order_acq_rel)) return;
     // Set g_diskAccountId BEFORE the seed thread writes any stats files.
@@ -2731,7 +2763,7 @@ void TriggerDeferredSeed(const std::vector<uint32_t>& apps) {
     LOG("[VtHook] Deferred seed: %zu app(s), account=%u", apps.size(), acct);
     std::thread seed([apps] {
         if (g_shuttingDown.load(std::memory_order_acquire)) return;
-        StatsStore::SeedApps(apps);
+        SeedAndPushAhead(apps);
     });
     std::lock_guard<std::mutex> lock(g_bgThreadsMutex);
     if (g_shuttingDown.load(std::memory_order_acquire))
@@ -4764,7 +4796,7 @@ void Init(const std::string& steamPath, bool cloudSaveOnly, CR_NotifyFn notifyCa
         } else {
             std::thread seed([] {
                 if (g_shuttingDown.load(std::memory_order_acquire)) return;
-                StatsStore::SeedApps(GetNamespaceApps());
+                SeedAndPushAhead(GetNamespaceApps());
             });
             std::lock_guard<std::mutex> lock(g_bgThreadsMutex);
             if (g_shuttingDown.load(std::memory_order_acquire))

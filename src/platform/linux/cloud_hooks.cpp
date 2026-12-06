@@ -676,8 +676,24 @@ static void EnsureInitialized() {
         if (MetadataSync::syncAchievements.load(std::memory_order_relaxed) ||
             MetadataSync::syncPlaytime.load(std::memory_order_relaxed)) {
             g_seedThread = std::thread([] {
-                if (!g_shuttingDown.load(std::memory_order_acquire))
-                    StatsStore::SeedApps(CloudIntercept::GetNamespaceApps(), &g_shuttingDown);
+                if (!g_shuttingDown.load(std::memory_order_acquire)) {
+                    const auto apps = CloudIntercept::GetNamespaceApps();
+                    StatsStore::SeedApps(apps, &g_shuttingDown);
+                    // Push apps where another PC is ahead of Steam's local record.
+                    // Only with the live writer (i386); on x86-64 Steam's own
+                    // startup GetLastPlayedTimes gets the merged values instead.
+                    if (!g_shuttingDown.load(std::memory_order_acquire) &&
+                        MetadataSync::syncPlaytime.load(std::memory_order_relaxed) &&
+                        LivePlaytime::Ready()) {
+                        auto ahead = StatsStore::AppsAheadOfSteam(apps);
+                        PB::Writer body = StatsHandlers::BuildLastPlayedNotificationBody(ahead);
+                        if (!ahead.empty() && body.Size() > 0) {
+                            LivePlaytime::Queue(body.Data());
+                            LOG("[Stats] Queued startup playtime push for %zu app(s) ahead of Steam",
+                                ahead.size());
+                        }
+                    }
+                }
                 {
                     std::lock_guard<std::mutex> lk(g_seedExitMtx);
                     g_seedExited.store(true, std::memory_order_release);

@@ -171,6 +171,11 @@ uint32_t GetDiskAccountId();
 // Enumerate appIds that have any tracked playtime (for GetLastPlayedTimes).
 std::vector<uint32_t> GetTrackedApps();
 
+// Of appIds, those whose stored last-played time or total minutes are ahead of
+// what Steam had in localconfig.vdf at the last reconcile (e.g. another PC
+// played since). Call after SeedApps to push them into the running client.
+std::vector<uint32_t> AppsAheadOfSteam(const std::vector<uint32_t>& appIds);
+
 void FlushAll();
 
 // Merge two app-stats JSONs (monotonic playtime, union achievements).

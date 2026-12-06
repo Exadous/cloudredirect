@@ -70,6 +70,12 @@ static std::unordered_map<uint32_t, uint32_t> g_activeSessions;
 // truncation doesn't discard them. Process-local by design: persisting it would
 // mean a new blob field and merge rule for at most 59 seconds. g_mutex.
 static std::unordered_map<uint32_t, uint32_t> g_carrySeconds;
+// What Steam itself had recorded in localconfig.vdf at the last reconcile, per
+// app: last-played time and minutes. Lets the platform layer push only apps
+// where our (cloud-merged) data is ahead of Steam. Guarded by g_mutex.
+struct SteamLocalView { uint32_t lastPlayed = 0; uint32_t minutes = 0; };
+static std::unordered_map<uint32_t, SteamLocalView> g_steamLocalView;
+static bool g_steamLocalViewValid = false;  // reconcile read the apps section
 
 // Apps reset this session; push replaces (not merges) these. g_mutex.
 static std::unordered_set<uint32_t> g_resetApps;
@@ -426,6 +432,8 @@ static void ReconcileLocalConfig(const std::string& cloudRoot, const std::string
     uint32_t currentAcct = g_accountIdProvider ? g_accountIdProvider() : 0;
     if (currentAcct == 0) return;
     std::string acctIdStr = std::to_string(currentAcct);
+    g_steamLocalView.clear();
+    g_steamLocalViewValid = false;
 
     int reconciled = 0;
     fs::path acctDir = userdataDir / acctIdStr;
@@ -454,6 +462,7 @@ static void ReconcileLocalConfig(const std::string& cloudRoot, const std::string
             return;
         }
     }
+    g_steamLocalViewValid = true;
     // Enumerate child sections (each is an appid)
     VdfUtil::ForEachChildInSection(vdf, basePath, 5, [&](std::string_view name) -> bool {
             uint32_t appId = 0;
@@ -484,6 +493,7 @@ static void ReconcileLocalConfig(const std::string& cloudRoot, const std::string
                     try { vdfPlaytime2wks = (uint32_t)std::stoul(std::string(fi.value)); } catch (...) {}
                 return true;
             });
+            g_steamLocalView[appId] = SteamLocalView{vdfLastPlayed, vdfPlaytime};
             if (vdfLastPlayed == 0 && vdfPlaytime == 0) return true;
 
             auto cacheIt = g_cache.find(appId);
@@ -2440,6 +2450,25 @@ PlaytimeData GetPlaytime(uint32_t appId) {
 uint32_t GetDiskAccountId() {
     std::lock_guard<std::mutex> lock(g_mutex);
     return g_diskAccountId;
+}
+
+std::vector<uint32_t> AppsAheadOfSteam(const std::vector<uint32_t>& appIds) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    std::vector<uint32_t> ahead;
+    // Without Steam's own values we could push totals below what it shows.
+    if (!g_steamLocalViewValid) return ahead;
+    for (uint32_t appId : appIds) {
+        auto it = g_cache.find(appId);
+        if (it == g_cache.end()) continue;
+        const PlaytimeData& pt = it->second.playtime;
+        if (pt.minutesForever == 0 && pt.lastPlayedTime == 0) continue;
+        SteamLocalView view;  // an app absent from localconfig.vdf: Steam has nothing
+        auto v = g_steamLocalView.find(appId);
+        if (v != g_steamLocalView.end()) view = v->second;
+        if (pt.lastPlayedTime > view.lastPlayed || pt.minutesForever > view.minutes)
+            ahead.push_back(appId);
+    }
+    return ahead;
 }
 
 std::vector<uint32_t> GetTrackedApps() {
