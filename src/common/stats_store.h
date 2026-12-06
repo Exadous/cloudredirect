@@ -97,10 +97,6 @@ void Init(const std::string& storageRoot, const std::string& steamPath);
 using AccountIdProvider = std::function<uint32_t()>;
 void SetAccountIdProvider(AccountIdProvider provider);
 
-// Called when no schema blob exists for an app; platform requests it from Steam.
-using SchemaMissingCallback = std::function<void(uint32_t appId)>;
-void SetSchemaMissingCallback(SchemaMissingCallback cb);
-
 // Namespace-app predicate; reconcile uses it to seed playtime from localconfig.vdf
 // for managed apps before any stats JSON exists.
 using NamespacePredicate = std::function<bool(uint32_t appId)>;
