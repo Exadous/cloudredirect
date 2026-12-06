@@ -14,7 +14,7 @@ But it probably won't. It's been very solid for a long time.
 
 ## What this fork changes
 
-Based on upstream `master` (v2.6.6 sources, last release v2.6.5). First fork release: **v2.6.7**; fixes from other community forks: **v2.6.8**.
+Based on upstream `master` (v2.6.6 sources, last release v2.6.5). First fork release: **v2.6.7**; fixes from other community forks: **v2.6.8**; playtime sync between PCs and Linux release files: **v2.7.0**.
 
 ### Merged upstream pull requests
 
@@ -32,8 +32,18 @@ Based on upstream `master` (v2.6.6 sources, last release v2.6.5). First fork rel
 - **Linux: Flatpak update check** no longer treats build metadata (`+...`) as part of the version, so the app stops offering updates it already has ([#3](https://github.com/crghofficial/cloudredirect/issues/3)).
 - **All providers: quota backoff.** When a provider rejects requests for quota/rate limits, every sync worker now pauses together (1 s, doubling up to 30 s while rejections continue) instead of each worker retrying on its own and making it worse. The provider's rejection reason is written to the log.
 - **Failed uploads no longer roll saves back (v2.6.8).** When a save could not be uploaded (provider offline, quota, full disk), CloudRedirect used to leave the cloud on the older save. Steam still considered the new save synced, so on the next launch it downloaded the older cloud save over the newer one. Now the save is kept locally, recorded in `unpushed_batch.cloudredirect` next to the game's local cloud cache, and uploaded in the background until it reaches the cloud, also after a Steam restart. Until then, Steam is never handed the older cloud copy, and the next save the game makes uploads both.
-- **Retired achievement schema fetch removed.** Upstream turned it off in August 2026; its leftover code is gone, so the log no longer reports `GetUserStatsVtable FAILED` on Steam 1794536281.
+- **Retired achievement schema fetch removed (v2.7.0).** Upstream turned it off in August 2026; its leftover code is gone, so the log no longer reports `GetUserStatsVtable FAILED` on Steam 1794536281.
 - **Updates come from this fork.** The Windows app's updater, the DLL's auto-update and the Releases links point to `exadous/cloudredirect`.
+- **Linux release files (v2.7.0).** Each release also carries the x86-64 Linux library and CLI. See [Updating on Linux](#updating-on-linux).
+
+### Playtime between PCs (v2.7.0)
+
+Playtime and the "last played" date now follow you between PCs, on Windows and on Linux (x86-64 Steam).
+
+- **Linux tracks playtime.** The x86-64 Linux client now records play sessions, so time played on Linux is added to the total and uploaded.
+- **Correct right after Steam starts.** Steam's library shows the combined playtime and the latest "last played" date from all PCs as soon as it has logged in, including when the cloud provider is slow to answer.
+- **Last played follows you.** If you played more recently on another PC, the library shows that date instead of the last time you played on this one.
+- **Live updates.** While Steam is open, playtime and "last played" from another PC appear about a minute after that PC uploads, without restarting Steam. This also works when CloudRedirect is loaded by another tool.
 
 ### Ported from other community forks (v2.6.8)
 
@@ -55,8 +65,8 @@ Each fix was checked against this fork first and only taken if the bug was prese
 ### Known issues
 
 - **Google Drive is unreliable.** CloudRedirect signs in to Google Drive with a shared public OAuth client that belongs to someone else. Google now limits that client to very few requests per minute per user, so uploads fail with `Quota exceeded … Units per minute per user` and saves may not sync. Steam can also sit on "checking cloud status" when launching a game, and take a minute or more to exit. The backoff above reduces the errors but cannot remove the limit. **Use OneDrive, Cloudflare R2, an S3-compatible bucket or a local/mapped folder instead.**
-- **Linux packages still come from upstream.** The Flatpak repository and the Headcrab installer download the original project's builds, which don't include this fork's changes. To use the fork on Linux, build from source (see [LINUX64.md](LINUX64.md)).
-- **Linux:** before v2.6.8, `steamwebhelper` could crash and games wouldn't launch while the library was preloaded. v2.6.8 includes a fix that hasn't been tested on Linux yet. If it still happens, set the game's launch options to `env -u LD_PRELOAD %command%`.
+- **Linux doesn't update automatically from this fork.** The Flatpak repository and the Headcrab installer still download the original project's builds. Install this fork's Linux files by hand, see [Updating on Linux](#updating-on-linux).
+- **Linux:** before v2.6.8, `steamwebhelper` could crash and games wouldn't launch while the library was preloaded. v2.6.8 includes a fix, and the fork has run without the crash on CachyOS (x86-64 Steam with SLSsteam) since. If it still happens, set the game's launch options to `env -u LD_PRELOAD %command%`.
 
 ## What it does
 
@@ -111,6 +121,25 @@ Open the CloudRedirect app, sign into a provider.
 Edit your SLS config. The games you want to sync must be specified under AdditionalApps in your SLS config. This requirement will go away in the future. 
 
 Now launch Steam and watch your games sync!
+
+### Updating on Linux
+
+The installers above still give you the original project's library. To use this fork's, replace it by hand after setting CloudRedirect up once. Each [release](https://github.com/exadous/cloudredirect/releases) has `cloud_redirect.so` and `cloud_redirect_cli` for the x86-64 Steam client, with a `.sha256` file for each.
+
+1. Close Steam.
+2. Download `cloud_redirect.so`, `cloud_redirect_cli` and their `.sha256` files.
+3. Check each download: the output of `sha256sum cloud_redirect.so` must start with the text in `cloud_redirect.so.sha256` (same for the CLI).
+4. Replace the installed files, keeping a backup:
+
+   ```bash
+   cd ~/.local/share/CloudRedirect
+   cp cloud_redirect.so cloud_redirect.so.bak
+   install -m755 ~/Downloads/cloud_redirect.so ~/Downloads/cloud_redirect_cli .
+   ```
+
+5. Start Steam.
+
+Afterwards the Flatpak app's Setup page says "The bundled build differs from the installed build" and offers an update. Don't install it: it puts the original project's library back. To undo, copy `cloud_redirect.so.bak` back over `cloud_redirect.so`.
 
 ## Building from source (Windows)
 
