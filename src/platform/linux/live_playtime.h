@@ -44,4 +44,14 @@ void DrainOnNetThread();
 // True once the CUser pointer has been captured and updates can be applied.
 bool Ready();
 
+// x86-64 only (no-ops on i386, which captures CUser with a detour):
+// Record the CUser behind the slot-5 service transport. Call with the hook's
+// `this` for Player.ClientGetLastPlayedTimes#1, which Steam sends through the
+// transport embedded in CUser. Network thread.
+void NoteTransport(void* transport);
+// Confirm the Game field offsets against Steam's parsed GetLastPlayedTimes
+// response after our games (serialized response body) were merged into it.
+// Live pushes stay disabled unless a merged game reads back as written.
+void VerifyLayout(void* response, const std::vector<uint8_t>& ourGames);
+
 } // namespace LivePlaytime

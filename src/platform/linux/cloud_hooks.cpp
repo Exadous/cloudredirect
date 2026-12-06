@@ -379,11 +379,11 @@ static const uint8_t* SerializeBodyTL(void* bodyObj, size_t* outLen) {
 
 bool CloudHooks::InstallGamesPlayedObserver(uintptr_t steamclientBase, size_t steamclientSize) {
 #if defined(__x86_64__)
-    // Both optional observers below still describe i386 structures and emit
-    // i386 detours. Cloud RPCs use the independently resolved SysV helpers.
-    (void)steamclientBase;
-    (void)steamclientSize;
-    LOG("[GamesPlayed] x86-64 playtime observers disabled (legacy i386 ABI)");
+    // The GamesPlayed observer still describes i386 structures and emits i386
+    // detours. The live playtime writer needs no detour on x86-64: it is found
+    // by pattern and fed through the transport hook (see live_playtime.cpp).
+    LOG("[GamesPlayed] x86-64 send observer disabled (legacy i386 ABI)");
+    LivePlaytime::Resolve(steamclientBase, steamclientSize, g_parseFromArray);
     return true;
 #else
     if (!g_serializeToArray) {
@@ -795,6 +795,8 @@ extern "C" int hook_BYieldingSend(void* pThis, const char* methodName, void* req
         }
         if (strcmp(methodName, StatsHandlers::RPC_GET_LAST_PLAYED) == 0) {
             EnsureInitialized();
+            // Steam sends this through the transport embedded in CUser.
+            LivePlaytime::NoteTransport(pThis);
             int result = origFn(pThis, methodName, request, response, flags);
             if (result)
                 StatsHooks::MergeLastPlayedTimes(methodName, request, response);
