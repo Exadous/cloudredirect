@@ -3221,6 +3221,17 @@ static int64_t __fastcall RecvPktMonitorHook(void* thisptr, CNetPacket* pkt) {
     HookGuard guard;
     if (g_shuttingDown.load(std::memory_order_acquire))
         return g_originalRecvPkt(thisptr, pkt);
+
+    // Third-party mode: the detour exists only to apply queued playtime pushes
+    // on the network thread while Steam is idle. The packet is not touched.
+    if (g_cloudSaveOnly.load(std::memory_order_relaxed)) {
+        static std::atomic<bool> s_loggedThread{false};
+        if (!s_loggedThread.exchange(true, std::memory_order_relaxed))
+            LOG("[RecvPkt] First drain-only call on tid=%lu", GetCurrentThreadId());
+        DrainPlaytimeUpdateQueueOnNetThread();
+        return g_originalRecvPkt(thisptr, pkt);
+    }
+
     // Drain on the network-recv thread (valid Coroutine_Continue TLS).
     DrainInjectQueueOnNetThread();
     DrainSchemaQueueOnNetThread();   // schema sends must run on the net thread
@@ -5015,8 +5026,18 @@ void Init(const std::string& steamPath, bool cloudSaveOnly, CR_NotifyFn notifyCa
 static constexpr size_t DETOUR_PATCH_SIZE = 14;   // FF 25 00 00 00 00 <8-byte addr>
 static constexpr size_t TRAMPOLINE_COPY  = 15;    // first 3 instructions of RecvPkt prologue
 
+// Bytes the trampoline relocates: mov [rsp+8],rbx; mov [rsp+10h],rsi; push rdi;
+// sub rsp,20h. None is RIP-relative, so copying them verbatim is safe. Anything
+// else (another build, or someone else's detour) means we must not patch.
+static constexpr uint8_t kRecvPktPrologue[TRAMPOLINE_COPY] = {
+    0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x74, 0x24, 0x10,
+    0x57, 0x48, 0x83, 0xEC, 0x20 };
+
 void InstallRecvPktDetour() {
-    HMODULE hSC = GetModuleHandleA("steamclient64.dll");
+    if (g_recvPktDetourSite) return;
+    // Use the module the resolver bound to.
+    HMODULE hSC = g_steamClientBase ? reinterpret_cast<HMODULE>(g_steamClientBase)
+                                    : GetModuleHandleA("steamclient64.dll");
     if (!hSC) { LOG("[RecvPkt] steamclient64.dll not loaded"); return; }
     uintptr_t scBase = (uintptr_t)hSC;
 
@@ -5061,6 +5082,10 @@ void InstallRecvPktDetour() {
     }
     if (!funcStart) { LOG("[RecvPkt] could not locate function prologue"); return; }
     LOG("[RecvPkt] CCMConnection::RecvPkt at %p (RVA 0x%llX)", funcStart, (uint64_t)(funcStart - base));
+    if (memcmp(funcStart, kRecvPktPrologue, TRAMPOLINE_COPY) != 0) {
+        LOG("[RecvPkt] Unexpected prologue bytes, not hooking");
+        return;
+    }
 
     // Allocate executable trampoline.
     g_recvPktTrampoline = (uint8_t*)VirtualAlloc(nullptr, 64,
@@ -6864,6 +6889,19 @@ static void InstallExitProcessHook() {
 }
 
 void DrainPlaytimeUpdates() {
+    // Third-party mode: this can run minutes apart while Steam is idle. On the
+    // first call (Steam's network thread) detour RecvPkt so pushes also apply
+    // on idle traffic.
+    if (g_cloudSaveOnly.load(std::memory_order_relaxed)
+        && MetadataSync::syncPlaytime.load(std::memory_order_relaxed)
+        && !g_shuttingDown.load(std::memory_order_acquire)) {
+        static std::atomic<bool> s_tried{false};
+        if (!s_tried.exchange(true, std::memory_order_acq_rel)) {
+            LOG("[RecvPkt] Third-party mode: installing drain-only detour (tid=%lu)",
+                GetCurrentThreadId());
+            InstallRecvPktDetour();
+        }
+    }
     DrainPlaytimeUpdateQueueOnNetThread();
 }
 
