@@ -78,6 +78,10 @@ extern "C" void CR_ClearCrashContext()
 
 
 
+#ifndef CR_BUILD_TOOLCHAIN
+#define CR_BUILD_TOOLCHAIN "unknown"
+#endif
+
 static void EnsureLogInit()
 {
     bool expected = false;
@@ -751,6 +755,13 @@ static void OnLoad()
     EnsureLogInit();
     DebugLog("[CR] OnLoad: target process (steam), spawning deferred init thread\n");
     Log::Info("cloud_redirect.so active in process 'steam' (pid=%d)", getpid());
+    // Logged at load so it is on record even if Steam never maps steamclient.
+    Log::Info("Built with: %s", CR_BUILD_TOOLCHAIN);
+#ifdef CR_HOST_BUILD
+    Log::Warn("Host build: not built against Steam Runtime 3 (glibc 2.31). "
+              "Steam may fail to load it or to start; build with scripts/build-linux64.sh "
+              "or use a release file.");
+#endif
 
     g_initThreadStarted = pthread_create(&g_initThread, nullptr, DeferredInitThread, nullptr) == 0;
     if (!g_initThreadStarted)

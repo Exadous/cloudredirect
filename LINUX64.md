@@ -6,7 +6,9 @@ For Steam's `steamrt64` client, the library and CLI must both target x86-64. The
 
 Run `scripts/build-linux64.sh` from the repository root. The script downloads checksum-pinned dependencies into `build-deps/` and builds against a glibc 2.31 sysroot. Required host tools are clang, CMake, Ninja, make, ar, tar, Perl and Python 3. Output files are `build-steamrt64/cloud_redirect.so` and `build-steamrt64/cloud_redirect_cli`.
 
-The script links curl, OpenSSL and libstdc++ privately. `scripts/check-linux64-abi.py` checks the resulting ELF architecture, symbol-version requirements, loader support for relocation formats and CLI export before deployment. The tested library requires GLIBC 2.30.
+Don't build the x86-64 library with a plain `cmake` on your own distro. A library built with the host compiler and libraries can fail to load in Steam or keep Steam from starting, so CMake stops unless the Steam Runtime toolchain (`cmake/linux64-steamrt.cmake`, used by the script) is set. `-DCR_HOST_BUILD=ON` allows a host build for running the tests only. The first lines of `~/.config/CloudRedirect/cloud_redirect.log` show which toolchain built the loaded library, and host builds also log a warning.
+
+The script links curl, OpenSSL and libstdc++ privately. Every Steam Runtime build runs `scripts/check-linux64-abi.py`, which checks the resulting ELF architecture, symbol-version requirements, loader support for relocation formats and CLI export before deployment. The tested library requires GLIBC 2.30.
 
 ## Flatpak packaging
 
