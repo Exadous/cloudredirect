@@ -78,6 +78,10 @@ extern "C" void CR_ClearCrashContext()
 
 
 
+#ifndef CR_BUILD_TOOLCHAIN
+#define CR_BUILD_TOOLCHAIN "unknown"
+#endif
+
 static void EnsureLogInit()
 {
     bool expected = false;
@@ -153,6 +157,26 @@ static std::string GetProcessName()
         fclose(f);
     }
     return buf;
+}
+
+// Steam launchers such as /usr/bin/steam are shell scripts, and a script
+// started by that name also runs as "steam". Shells never map steamclient and
+// must pass the preload on unchanged, so they are not a target.
+static bool IsShellProcess()
+{
+    char exe[4096];
+    ssize_t len = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+    if (len <= 0)
+        return false;
+    exe[len] = '\0';
+    const char* name = strrchr(exe, '/');
+    name = name ? name + 1 : exe;
+    static const char* const kShells[] = {
+        "sh", "bash", "dash", "zsh", "ksh", "mksh", "ash", "fish", "tcsh", "csh", "busybox"};
+    for (const char* shell : kShells)
+        if (strcmp(name, shell) == 0)
+            return true;
+    return false;
 }
 
 static void CleanLdPreload()
@@ -738,7 +762,7 @@ __attribute__((constructor))
 static void OnLoad()
 {
     std::string proc = GetProcessName();
-    if (proc != "steam" && !SteamclientMapped())
+    if ((proc != "steam" || IsShellProcess()) && !SteamclientMapped())
         return;
 
     // In the client, drop our entry now: the process is still single-threaded
@@ -751,6 +775,13 @@ static void OnLoad()
     EnsureLogInit();
     DebugLog("[CR] OnLoad: target process (steam), spawning deferred init thread\n");
     Log::Info("cloud_redirect.so active in process 'steam' (pid=%d)", getpid());
+    // Logged at load so it is on record even if Steam never maps steamclient.
+    Log::Info("Built with: %s", CR_BUILD_TOOLCHAIN);
+#ifdef CR_HOST_BUILD
+    Log::Warn("Host build: not built against Steam Runtime 3 (glibc 2.31). "
+              "Steam may fail to load it or to start; build with scripts/build-linux64.sh "
+              "or use a release file.");
+#endif
 
     g_initThreadStarted = pthread_create(&g_initThread, nullptr, DeferredInitThread, nullptr) == 0;
     if (!g_initThreadStarted)

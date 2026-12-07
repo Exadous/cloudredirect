@@ -1,6 +1,7 @@
 # Build on a modern host against the isolated glibc-2.31/GCC-12 sysroot.
 # scripts/build-linux64.sh provisions the exact dependencies without installing
 # any packages into the host system.
+set(CR_STEAMRT_TOOLCHAIN ON)
 set(CMAKE_SYSTEM_NAME Linux)
 set(CMAKE_SYSTEM_PROCESSOR x86_64)
 get_filename_component(CR_ROOT "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)

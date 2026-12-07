@@ -51,6 +51,34 @@ endif()
 
 set(CR_SO_VERSION "${CR_RELEASE_VERSION}+${GIT_SHA}")
 
+# ── Linux x86-64 toolchain guard ────────────────────────────────────────
+# Steam loads the x86-64 library inside its Steam Runtime 3 container
+# (glibc 2.31). A build made with the host compiler and libraries can fail to
+# load there or stop Steam from starting, and the cause is hard to see.
+# Require the Steam Runtime toolchain unless a host build is asked for
+# (CI and development test builds).
+option(CR_HOST_BUILD "Allow a Linux x86-64 build with the host toolchain (not loadable by Steam)" OFF)
+set(CR_BUILD_TOOLCHAIN "${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}")
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SIZEOF_VOID_P EQUAL 8 AND NOT LINUX_32BIT
+   AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
+    if(CR_STEAMRT_TOOLCHAIN)
+        set(CR_BUILD_TOOLCHAIN "steamrt ${CR_BUILD_TOOLCHAIN}")
+    elseif(CR_HOST_BUILD)
+        set(CR_BUILD_TOOLCHAIN "host ${CR_BUILD_TOOLCHAIN}")
+        message(WARNING "CR_HOST_BUILD=ON: this cloud_redirect.so is built with the host "
+            "toolchain and libraries. Use it for tests only: Steam may fail to load it or fail to start. "
+            "Build the library for Steam with scripts/build-linux64.sh.")
+    else()
+        message(FATAL_ERROR "Linux x86-64 builds of CloudRedirect must use the Steam Runtime toolchain.\n"
+            "A library built with the host compiler and libraries can fail to load in Steam or "
+            "keep Steam from starting.\n"
+            "  Build for Steam:   scripts/build-linux64.sh   (needs clang, cmake, ninja, make, perl, python3; "
+            "downloads its own sysroot and installs nothing system-wide)\n"
+            "  Or use the release files from the project's GitHub releases.\n"
+            "  Host build for tests only: add -DCR_HOST_BUILD=ON")
+    endif()
+endif()
+
 # ── Common sources (platform-agnostic) ──────────────────────────────────
 
 set(COMMON_SOURCES
@@ -151,7 +179,11 @@ target_compile_definitions(cloud_redirect PRIVATE
     MINIZ_NO_STDIO
     CR_VERSION_STRING="${CR_SO_VERSION}"
     CR_RELEASE_VERSION="${CR_RELEASE_VERSION}"
+    CR_BUILD_TOOLCHAIN="${CR_BUILD_TOOLCHAIN}"
 )
+if(CR_HOST_BUILD AND NOT CR_STEAMRT_TOOLCHAIN)
+    target_compile_definitions(cloud_redirect PRIVATE CR_HOST_BUILD=1)
+endif()
 
 if(WIN32)
     target_include_directories(cloud_redirect PRIVATE src/platform/win)
@@ -262,6 +294,22 @@ else()
     add_dependencies(cloud_redirect_cli cloud_redirect)
     if(CMAKE_BUILD_TYPE STREQUAL "Release")
         target_link_options(cloud_redirect_cli PRIVATE -s)
+    endif()
+
+    # Check every Steam Runtime build, not only the ones made by the script:
+    # fail the build if the library or CLI needs a newer glibc/libstdc++ or a
+    # shared curl/OpenSSL/libstdc++ that Steam's runtime does not provide.
+    if(CR_STEAMRT_TOOLCHAIN)
+        find_package(Python3 COMPONENTS Interpreter REQUIRED)
+        set(CR_ABI_STAMP "${CMAKE_CURRENT_BINARY_DIR}/steamrt-abi-check.stamp")
+        add_custom_command(OUTPUT "${CR_ABI_STAMP}"
+            COMMAND Python3::Interpreter "${CMAKE_SOURCE_DIR}/scripts/check-linux64-abi.py"
+                "$<TARGET_FILE:cloud_redirect>" --cli "$<TARGET_FILE:cloud_redirect_cli>"
+            COMMAND "${CMAKE_COMMAND}" -E touch "${CR_ABI_STAMP}"
+            DEPENDS cloud_redirect cloud_redirect_cli "${CMAKE_SOURCE_DIR}/scripts/check-linux64-abi.py"
+            COMMENT "Checking Steam Runtime ABI"
+            VERBATIM)
+        add_custom_target(steamrt_abi_check ALL DEPENDS "${CR_ABI_STAMP}")
     endif()
 endif()
 

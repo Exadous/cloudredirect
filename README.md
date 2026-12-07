@@ -161,7 +161,7 @@ Or don't build it? Building Windows apps is pain.
 
 ## Building from source (Linux)
 
-For current x86-64 Steam clients, see [Linux x86-64 build and validation](LINUX64.md). The `LINUX_32BIT` instructions below target legacy i386 clients.
+For current x86-64 Steam clients, run `scripts/build-linux64.sh` on any distro; see [Linux x86-64 build and validation](LINUX64.md). A plain `cmake` build with your distro's compiler is refused, because Steam may not load it or may not start. The `LINUX_32BIT` instructions below target legacy i386 clients.
 
 
 Oooooh boy. Yeah. Have fun. 

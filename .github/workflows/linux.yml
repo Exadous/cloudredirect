@@ -42,7 +42,8 @@ jobs:
               -DCURL_LIBRARY=/usr/lib/i386-linux-gnu/libcurl.so \
               -DCURL_INCLUDE_DIR=/usr/include/i386-linux-gnu
           else
-            cmake -S . -B build-ci -G Ninja -DCMAKE_BUILD_TYPE=Release
+            # Host toolchain for the unit tests; the steam-runtime job builds the shipped library.
+            cmake -S . -B build-ci -G Ninja -DCMAKE_BUILD_TYPE=Release -DCR_HOST_BUILD=ON
           fi
       - name: Build and test
         run: |
