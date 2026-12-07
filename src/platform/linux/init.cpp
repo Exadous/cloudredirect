@@ -159,6 +159,26 @@ static std::string GetProcessName()
     return buf;
 }
 
+// Steam launchers such as /usr/bin/steam are shell scripts, and a script
+// started by that name also runs as "steam". Shells never map steamclient and
+// must pass the preload on unchanged, so they are not a target.
+static bool IsShellProcess()
+{
+    char exe[4096];
+    ssize_t len = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+    if (len <= 0)
+        return false;
+    exe[len] = '\0';
+    const char* name = strrchr(exe, '/');
+    name = name ? name + 1 : exe;
+    static const char* const kShells[] = {
+        "sh", "bash", "dash", "zsh", "ksh", "mksh", "ash", "fish", "tcsh", "csh", "busybox"};
+    for (const char* shell : kShells)
+        if (strcmp(name, shell) == 0)
+            return true;
+    return false;
+}
+
 static void CleanLdPreload()
 {
     char* preload = getenv("LD_PRELOAD");
@@ -742,7 +762,7 @@ __attribute__((constructor))
 static void OnLoad()
 {
     std::string proc = GetProcessName();
-    if (proc != "steam" && !SteamclientMapped())
+    if ((proc != "steam" || IsShellProcess()) && !SteamclientMapped())
         return;
 
     // In the client, drop our entry now: the process is still single-threaded
