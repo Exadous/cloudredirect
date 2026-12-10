@@ -14,9 +14,12 @@
 #include <link.h>
 #include <cstdio>
 #include <cstring>
-#if defined(__x86_64__)
+#if defined(__x86_64__) || defined(__aarch64__)
 #include "kv_resolver64.h"
 #include "vtable_hook.h"
+#endif
+#if defined(__aarch64__)
+#include "a64_resolver.h"
 #endif
 #endif
 
@@ -372,7 +375,7 @@ bool InjectSaveFiles(uint32_t appId, const std::vector<SaveFileRule>& rules) {
 }
 
 #else // Linux
-#if defined(__x86_64__)
+#if defined(__x86_64__) || defined(__aarch64__)
 
 using ReadConfigU64Fn = uint64_t(*)(void*, uint32_t, uint32_t, const char*, uint64_t);
 using GetSectionFn    = void*(*)(void*, uint32_t);
@@ -396,6 +399,13 @@ static Resolved g_r;
 static std::atomic<bool> g_ready{false};
 static std::once_flag g_initOnce;
 static constexpr uint32_t kSectionUfs = 10;
+static uint32_t g_treeRootOffset = 0;
+static uint32_t g_treeNodesOffset = 0;
+#if defined(__aarch64__)
+static constexpr const char* kResolverArch = "AArch64";
+#else
+static constexpr const char* kResolverArch = "x86_64";
+#endif
 
 void Configure(const ResolvedKvAddrs&) {}
 
@@ -420,8 +430,13 @@ bool Init() {
         }
 
         LinuxKv64::Addresses addrs;
-        if (!LinuxKv64::Resolve(ranges, addrs)) {
-            LOG("[KvInjector] Linux x86_64 resolver failed validation; no KV writes enabled");
+#if defined(__aarch64__)
+        const bool resolved = LinuxA64::Resolve(ranges, addrs);
+#else
+        const bool resolved = LinuxKv64::Resolve(ranges, addrs);
+#endif
+        if (!resolved) {
+            LOG("[KvInjector] Linux %s resolver failed validation; no KV writes enabled", kResolverArch);
             return;
         }
 
@@ -433,11 +448,13 @@ bool Init() {
         g_r.kvSetUint64     = reinterpret_cast<KvSetUint64Fn>(addrs.setU64);
         g_r.kvSetInt32      = reinterpret_cast<KvSetInt32Fn>(addrs.setInt);
         g_r.kvSetString     = reinterpret_cast<KvSetStringFn>(addrs.setString);
+        g_treeRootOffset    = addrs.treeRootOffset;
+        g_treeNodesOffset   = addrs.treeNodesOffset;
         g_ready.store(true, std::memory_order_release);
 
-        LOG("[KvInjector] Linux x86_64 resolved: engine=%p cache=0x%x read=%p section=%p find=%p "
-            "setters=%p/%p/%p",
-            g_r.globalEnginePtr, g_r.cacheOffset,
+        LOG("[KvInjector] Linux %s resolved: engine=%p cache=0x%x tree=0x%x/0x%x read=%p section=%p "
+            "find=%p setters=%p/%p/%p",
+            kResolverArch, g_r.globalEnginePtr, g_r.cacheOffset, g_treeRootOffset, g_treeNodesOffset,
             reinterpret_cast<void*>(addrs.readConfig),
             reinterpret_cast<void*>(addrs.getSection),
             reinterpret_cast<void*>(addrs.findKey),
@@ -469,8 +486,9 @@ static void* ResolveAppInfo(void* cache, uint32_t appId) {
     auto* bytes = static_cast<uint8_t*>(cache);
     int32_t index = -1;
     uintptr_t nodes = 0;
-    if (!VtableHook::ReadMemory(bytes + 0x28, &index, sizeof(index)) ||
-        !VtableHook::ReadMemory(bytes + 0x40, &nodes, sizeof(nodes)) || !nodes)
+    if (!g_treeRootOffset || !g_treeNodesOffset ||
+        !VtableHook::ReadMemory(bytes + g_treeRootOffset, &index, sizeof(index)) ||
+        !VtableHook::ReadMemory(bytes + g_treeNodesOffset, &nodes, sizeof(nodes)) || !nodes)
         return nullptr;
     struct Node {
         int32_t left, right;
@@ -925,7 +943,7 @@ static void* ResolveAppInfo(void* cache, uint32_t appId) {
 
 // Keep quota and save-rule behavior shared by both Linux architectures.
 static void SetQuotaValue(void* key, uint64_t value) {
-#if defined(__x86_64__)
+#if defined(__x86_64__) || defined(__aarch64__)
     g_r.kvSetUint64(key, value);
 #else
     g_r.kvSetUint64(key, static_cast<uint32_t>(value), static_cast<uint32_t>(value >> 32));

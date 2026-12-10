@@ -53,7 +53,7 @@ int main() {
     auto code = static_cast<uint8_t*>(
         mmap(nullptr, page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
     CHECK(code != MAP_FAILED);
-#if !defined(__x86_64__)
+#if !defined(__x86_64__) && !defined(__aarch64__)
     memcpy(code, GamesPlayedHook::kSigBytes, GamesPlayedHook::kSigLen);
     std::vector<uint8_t> saved(code, code + GamesPlayedHook::kSigLen);
     CHECK(mprotect(code, page, PROT_READ | PROT_EXEC) == 0);

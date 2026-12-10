@@ -42,6 +42,14 @@ On Linux, AutoCloud looks for a Proton prefix in the library containing the game
 
 Legacy i386 GamesPlayed/LivePlaytime inline observers are skipped on x86-64. Automatic playtime capture needs a separate port. Save synchronization runs independently.
 
+## Linux ARM64 (native arm64 Steam client)
+
+Some ARM handhelds run Valve's native arm64 client (`steamrtarm64/steam`). It needs an arm64 library, built with `scripts/build-linux64.sh arm64`. The script cross-builds from an x86-64 host against an arm64 glibc 2.31 sysroot (dependencies in `build-deps/arm64/`) and writes `build-arm64/cloud_redirect.so` and `build-arm64/cloud_redirect_cli`. It needs clang with the AArch64 target, `aarch64-linux-gnu-ld` (binutils-aarch64-linux-gnu) and `llvm-ar`. With `qemu-aarch64-static` installed, the tests run under emulation as part of the build. The ABI check also verifies the ELF machine type.
+
+Add the library to `LD_PRELOAD` in the environment that starts the client, next to SLSsteam's `LD_AUDIT`, and set SLSsteam's `DisableCloud: no`. This client runs on the host without pressure-vessel, so the library removes itself from `LD_PRELOAD` when it loads in the client. Steam's web helpers then start without it.
+
+The arm64 path uses the same vtable and RTTI discovery as x86-64. `src/platform/linux/a64_resolver.h` finds the protobuf helpers, KeyValues setters and the playtime writer with masked instruction patterns. It finds ReadConfigU64, the engine global and the CAppInfoCache offset by tracking the registers of the `"quota"` lookup. The GOT slot only has to be readable, because it is read-only after RELRO. RemoteStorage discovery accepts SLSsteam's 16-byte arm64 entry detour (`ldr x17, #8; ret x17`). Live playtime updates work as on x86-64. The legacy GamesPlayed observer is skipped.
+
 ## Verification
 
 The isolated build runs CTest for the pending-operation journal, resolver rejection cases, corrupt tree pointers, concurrent protobuf calls, launcher exit and external Proton library paths. Native builds with Qt Core also test architecture validation, failed file replacements and repair of an incomplete CLI installation via the deployer.
@@ -56,7 +64,14 @@ LD_LIBRARY_PATH=/path/to/steamrt64 build-steamrt64/linux_vtable_probe /path/to/s
 LD_LIBRARY_PATH=/path/to/steamrt64 build-steamrt64/linux64_steam_protobuf_smoke /path/to/steamrt64/steamclient.so
 ```
 
-These probes passed against Steam builds 1792618285 and 1794536281. The protobuf test creates and round-trips an actual cloud request in a separate process. It selects its test vtable address only after matching the ELF SHA-256 and also checks that vtable's RTTI before calling it. Production resolution uses the same signatures for both builds.
+These probes passed against Steam builds 1792618285 and 1794536281.
+
+For the arm64 client, `linux_a64_resolver_tests` takes an arm64 `steamclient.so` path and runs on any 64-bit host. `linux_vtable_probe` from the arm64 build runs on the device. Both passed against the arm64 client 1792620744 and the client in `linuxarm64/`.
+
+```sh
+build-arm64/linux_a64_resolver_tests /path/to/steamrtarm64/steamclient.so
+LD_LIBRARY_PATH=/path/to/steamrtarm64 build-arm64/linux_vtable_probe /path/to/steamrtarm64/steamclient.so
+``` The protobuf test creates and round-trips an actual cloud request in a separate process. It selects its test vtable address only after matching the ELF SHA-256 and also checks that vtable's RTTI before calling it. Production resolution uses the same signatures for both builds.
 
 On Arch Linux, a Gamescope 3.17 session with and without Steam integration started an isolated Steam Runtime 4 container and ran the matching CLI. The compositor exited abnormally after the child finished, including in control runs without the preload. This does not establish the cause of the SteamOS report.
 

@@ -164,7 +164,11 @@ int main(int argc, char** argv) {
     sigaction(SIGSEGV, &previous, nullptr);
     sigaction(SIGBUS, &previous, nullptr);
     // The runtime child drops only its own preload, including symlink aliases.
-    setenv("LD_PRELOAD", "/proc/self/exe:/keep/cloud_redirect-extra.so third-party.so", 1);
+    // A private alias rather than /proc/self/exe: user-mode emulators resolve
+    // that link to the emulator itself.
+    const std::string alias = std::string(dir) + "/cloud_redirect_alias.so";
+    std::filesystem::create_symlink(std::filesystem::absolute(argv[0]), alias);
+    setenv("LD_PRELOAD", (alias + ":/keep/cloud_redirect-extra.so third-party.so").c_str(), 1);
     DeferredInitThread(nullptr);
     const char* preload = getenv("LD_PRELOAD");
     if (!preload || strcmp(preload, "/keep/cloud_redirect-extra.so:third-party.so") != 0)

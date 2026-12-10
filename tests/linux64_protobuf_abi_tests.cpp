@@ -33,7 +33,7 @@ static bool FakeParseSuccess(void *, const void *, int) {
 }
 
 int main() {
-#if !defined(__x86_64__)
+#if !defined(__x86_64__) && !defined(__aarch64__)
     return 77;
 #else
     uintptr_t vtable[14] = {};
@@ -91,6 +91,6 @@ int main() {
     assert(mprotect(pages + page, page, PROT_READ | PROT_EXEC) == 0);
     assert(!FindUniqueMappedPattern(pages, 2 * page, signature, sizeof(signature)));
     assert(munmap(pages, 2 * page) == 0);
-    puts("Linux x86-64 protobuf ABI and unique-mapping scans passed");
+    puts("Linux 64-bit protobuf ABI and unique-mapping scans passed");
 #endif
 }

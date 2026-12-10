@@ -9,12 +9,15 @@ import struct
 import subprocess
 
 
-def check_elf(path):
+MACHINES = {"x86_64": 62, "aarch64": 183}
+
+
+def check_elf(path, arch):
     with Path(path).open("rb") as file:
         header = file.read(64)
     if (len(header) != 64 or header[:7] != b"\x7fELF\x02\x01\x01"
-            or struct.unpack_from("<H", header, 18)[0] != 62):
-        raise ValueError(f"{path} must be a little-endian x86-64 ELF")
+            or struct.unpack_from("<H", header, 18)[0] != MACHINES[arch]):
+        raise ValueError(f"{path} must be a little-endian {arch} ELF")
 
 
 def check_versions(path):
@@ -58,15 +61,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("library", type=Path)
     parser.add_argument("--cli", type=Path)
+    parser.add_argument("--arch", choices=sorted(MACHINES), default="x86_64")
     args = parser.parse_args()
     try:
         for path in [args.library] + ([args.cli] if args.cli else []):
-            check_elf(path)
+            check_elf(path, args.arch)
             check_versions(path)
         check_library_symbols(args.library)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"ABI check failed: {error}\n")
-    print("Steam Runtime x86-64 ABI check passed")
+    print(f"{args.arch} glibc 2.31 ABI check passed")
 
 
 if __name__ == "__main__":

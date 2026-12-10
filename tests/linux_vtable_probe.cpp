@@ -75,12 +75,21 @@ int main(int argc, char **argv) {
     // changed body instructions rather than trusting the vtable slot number.
     uint8_t method[40];
     memcpy(method, rs[slot], sizeof(method));
+    void *synthetic[1] = {method};
+#if defined(__x86_64__)
     method[0] = 0xe9;
     memset(method + 1, 0, 4);
-    void *synthetic[1] = {method};
     if (!IsLikelyAppCloudEnabledSlot(synthetic, 0, 0, UINTPTR_MAX))
         return 8;
     method[20] ^= 1;
+#else
+    // SLSsteam's AArch64 entry detour: ldr x17, #8 ; ret x17 ; .quad target.
+    const uint32_t detour[4] = {0x58000051, 0xd65f0220, 0x89abcdef, 0x0000ffff};
+    memcpy(method, detour, sizeof(detour));
+    if (!IsLikelyAppCloudEnabledSlot(synthetic, 0, 0, UINTPTR_MAX))
+        return 8;
+    method[28] ^= 1; // cmn w2, #1 -> different compare
+#endif
     if (IsLikelyAppCloudEnabledSlot(synthetic, 0, 0, UINTPTR_MAX))
         return 9;
     printf("PASS readable ranges, transport RVA=%zx, RemoteStorage RVA=%zx, cloud slot=%zu\n",

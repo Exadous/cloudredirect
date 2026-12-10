@@ -32,6 +32,8 @@ struct Addresses {
     uintptr_t engineGlobal = 0, readConfig = 0, getSection = 0;
     uintptr_t findKey = 0, setU64 = 0, setInt = 0, setString = 0;
     uint32_t cacheOffset = 0;
+    // CAppInfoCache tree: root index and node array offsets (32-byte nodes).
+    uint32_t treeRootOffset = 0x28, treeNodesOffset = 0x40;
 };
 
 inline bool Contains(const std::vector<Range>& ranges, uintptr_t at, size_t len,

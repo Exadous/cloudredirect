@@ -59,20 +59,29 @@ set(CR_SO_VERSION "${CR_RELEASE_VERSION}+${GIT_SHA}")
 # (CI and development test builds).
 option(CR_HOST_BUILD "Allow a Linux x86-64 build with the host toolchain (not loadable by Steam)" OFF)
 set(CR_BUILD_TOOLCHAIN "${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}")
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
+    set(CR_LINUX_ARCH_LABEL "AArch64")
+    set(CR_LINUX_BUILD_SCRIPT "scripts/build-linux64.sh arm64")
+    set(CR_TOOLCHAIN_TAG "glibc2.31-arm64")
+else()
+    set(CR_LINUX_ARCH_LABEL "x86-64")
+    set(CR_LINUX_BUILD_SCRIPT "scripts/build-linux64.sh")
+    set(CR_TOOLCHAIN_TAG "steamrt")
+endif()
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SIZEOF_VOID_P EQUAL 8 AND NOT LINUX_32BIT
-   AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
+   AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64|aarch64|arm64|ARM64)$")
     if(CR_STEAMRT_TOOLCHAIN)
-        set(CR_BUILD_TOOLCHAIN "steamrt ${CR_BUILD_TOOLCHAIN}")
+        set(CR_BUILD_TOOLCHAIN "${CR_TOOLCHAIN_TAG} ${CR_BUILD_TOOLCHAIN}")
     elseif(CR_HOST_BUILD)
         set(CR_BUILD_TOOLCHAIN "host ${CR_BUILD_TOOLCHAIN}")
         message(WARNING "CR_HOST_BUILD=ON: this cloud_redirect.so is built with the host "
             "toolchain and libraries. Use it for tests only: Steam may fail to load it or fail to start. "
-            "Build the library for Steam with scripts/build-linux64.sh.")
+            "Build the library for Steam with ${CR_LINUX_BUILD_SCRIPT}.")
     else()
-        message(FATAL_ERROR "Linux x86-64 builds of CloudRedirect must use the Steam Runtime toolchain.\n"
+        message(FATAL_ERROR "Linux ${CR_LINUX_ARCH_LABEL} builds of CloudRedirect must use the isolated glibc 2.31 toolchain.\n"
             "A library built with the host compiler and libraries can fail to load in Steam or "
             "keep Steam from starting.\n"
-            "  Build for Steam:   scripts/build-linux64.sh   (needs clang, cmake, ninja, make, perl, python3; "
+            "  Build for Steam:   ${CR_LINUX_BUILD_SCRIPT}   (needs clang, cmake, ninja, make, perl, python3; "
             "downloads its own sysroot and installs nothing system-wide)\n"
             "  Or use the release files from the project's GitHub releases.\n"
             "  Host build for tests only: add -DCR_HOST_BUILD=ON")
@@ -305,9 +314,10 @@ else()
         add_custom_command(OUTPUT "${CR_ABI_STAMP}"
             COMMAND Python3::Interpreter "${CMAKE_SOURCE_DIR}/scripts/check-linux64-abi.py"
                 "$<TARGET_FILE:cloud_redirect>" --cli "$<TARGET_FILE:cloud_redirect_cli>"
+                --arch "$<IF:$<STREQUAL:${CR_TOOLCHAIN_TAG},steamrt>,x86_64,aarch64>"
             COMMAND "${CMAKE_COMMAND}" -E touch "${CR_ABI_STAMP}"
             DEPENDS cloud_redirect cloud_redirect_cli "${CMAKE_SOURCE_DIR}/scripts/check-linux64-abi.py"
-            COMMENT "Checking Steam Runtime ABI"
+            COMMENT "Checking glibc 2.31 ABI (${CR_LINUX_ARCH_LABEL})"
             VERBATIM)
         add_custom_target(steamrt_abi_check ALL DEPENDS "${CR_ABI_STAMP}")
     endif()
@@ -576,10 +586,14 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SIZEOF_VOID_P EQUAL 8 AND NOT LI
 endif()
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SIZEOF_VOID_P EQUAL 8
-   AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$" AND NOT LINUX_32BIT)
+   AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64|aarch64|arm64)$" AND NOT LINUX_32BIT)
+    # Both resolvers are portable scanners; each runs on either 64-bit host.
     add_executable(linux_kv64_resolver_tests tests/linux_kv64_resolver_tests.cpp)
     target_include_directories(linux_kv64_resolver_tests PRIVATE src/platform/linux)
     add_test(NAME linux_kv64_resolver_tests COMMAND linux_kv64_resolver_tests)
+    add_executable(linux_a64_resolver_tests tests/linux_a64_resolver_tests.cpp)
+    target_include_directories(linux_a64_resolver_tests PRIVATE src/platform/linux)
+    add_test(NAME linux_a64_resolver_tests COMMAND linux_a64_resolver_tests)
 
     add_executable(linux_kv_tree_tests tests/linux_kv_tree_tests.cpp
         src/platform/linux/vtable_hook.cpp src/platform/linux/log.cpp)
