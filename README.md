@@ -14,7 +14,7 @@ But it probably won't. It's been very solid for a long time.
 
 ## What this fork changes
 
-Based on upstream `master` (v2.6.6 sources, last release v2.6.5). First fork release: **v2.6.7**; fixes from other community forks: **v2.6.8**; playtime sync between PCs and Linux release files: **v2.7.0**.
+Based on upstream `master` (v2.6.6 sources, last release v2.6.5). First fork release: **v2.6.7**; fixes from other community forks: **v2.6.8**; playtime sync between PCs and Linux release files: **v2.7.0**; Linux ARM64 support: **v2.8.0**.
 
 ### Merged upstream pull requests
 
@@ -35,6 +35,9 @@ Based on upstream `master` (v2.6.6 sources, last release v2.6.5). First fork rel
 - **Retired achievement schema fetch removed (v2.7.0).** Upstream turned it off in August 2026; its leftover code is gone, so the log no longer reports `GetUserStatsVtable FAILED` on Steam 1794536281.
 - **Updates come from this fork.** The Windows app's updater, the DLL's auto-update and the Releases links point to `exadous/cloudredirect`.
 - **Linux release files (v2.7.0).** Each release also carries the x86-64 Linux library and CLI. See [Updating on Linux](#updating-on-linux).
+- **Linux ARM64 (v2.8.0).** Runs in Valve's native arm64 Steam client (`steamrtarm64`), as used on ARM handhelds, with saves, playtime and live playtime updates working as on x86-64. Releases carry `cloud_redirect-arm64.so` and `cloud_redirect_cli-arm64`. See [Linux ARM64](#linux-arm64).
+- **Linux: Proton detection (v2.8.0).** A game set to Proton through Steam's compatibility tool setting (Properties > Compatibility, or set by the distribution for every game) was taken for the native Linux version, so CloudRedirect looked for its saves in the Linux folders. It now follows the same setting as Steam.
+- **Linux: notification name (v2.8.0).** Notifications show "CloudRedirect" as the sender instead of "notify-send".
 
 ### Playtime between PCs (v2.7.0)
 
@@ -66,6 +69,7 @@ Each fix was checked against this fork first and only taken if the bug was prese
 
 - **Google Drive is unreliable.** CloudRedirect signs in to Google Drive with a shared public OAuth client that belongs to someone else. Google now limits that client to very few requests per minute per user, so uploads fail with `Quota exceeded … Units per minute per user` and saves may not sync. Steam can also sit on "checking cloud status" when launching a game, and take a minute or more to exit. The backoff above reduces the errors but cannot remove the limit. **Use OneDrive, Cloudflare R2, an S3-compatible bucket or a local/mapped folder instead.**
 - **Linux doesn't update automatically from this fork.** The Flatpak repository and the Headcrab installer still download the original project's builds. Install this fork's Linux files by hand, see [Updating on Linux](#updating-on-linux).
+- **Linux ARM64** has been tested on one handheld with the arm64 Steam client 1792620744. A different Steam client build may not be recognized; CloudRedirect then shows "Incompatible Steam client - hooks disabled" and Steam runs without it.
 - **Linux:** before v2.6.8, `steamwebhelper` could crash and games wouldn't launch while the library was preloaded. v2.6.8 includes a fix, and the fork has run without the crash on CachyOS (x86-64 Steam with SLSsteam) since. If it still happens, set the game's launch options to `env -u LD_PRELOAD %command%`.
 
 ## What it does
@@ -140,6 +144,34 @@ The installers above still give you the original project's library. To use this 
 5. Start Steam.
 
 Afterwards the Flatpak app's Setup page says "The bundled build differs from the installed build" and offers an update. Don't install it: it puts the original project's library back. To undo, copy `cloud_redirect.so.bak` back over `cloud_redirect.so`.
+
+### Linux ARM64
+
+For devices running Valve's native arm64 Steam client (`steamrtarm64`) with SLSsteam, such as ARM handhelds. Use `cloud_redirect-arm64.so` and `cloud_redirect_cli-arm64` from the [release](https://github.com/exadous/cloudredirect/releases); the x86-64 files can't load in this client.
+
+There is no CloudRedirect app for arm64, so set CloudRedirect up on a Linux PC first and copy its `~/.config/CloudRedirect/` folder (`config.json` and the provider's credentials) to the same place on the device. Credentials from Windows are encrypted for that PC and can't be copied. With the local folder provider, change `sync_path` in `config.json` to a folder on the device.
+
+1. Close Steam.
+2. Download `cloud_redirect-arm64.so`, `cloud_redirect_cli-arm64` and their `.sha256` files, and check them as above.
+3. Install them under the usual names:
+
+   ```bash
+   mkdir -p ~/.local/share/CloudRedirect
+   cd ~/.local/share/CloudRedirect
+   install -m755 ~/Downloads/cloud_redirect-arm64.so cloud_redirect.so
+   install -m755 ~/Downloads/cloud_redirect_cli-arm64 cloud_redirect_cli
+   ```
+
+4. Load the library in the environment that starts the Steam client, next to SLSsteam's `LD_AUDIT` line (for example the Steam client env file your distribution uses):
+
+   ```
+   LD_PRELOAD=/home/<user>/.local/share/CloudRedirect/cloud_redirect.so
+   ```
+
+5. In SLSsteam's `config.yaml`, set `DisableCloud: no`.
+6. Start Steam. `~/.config/CloudRedirect/cloud_redirect.log` should say `CloudRedirect initialized successfully`.
+
+To undo, remove the `LD_PRELOAD` line and set `DisableCloud` back.
 
 ## Building from source (Windows)
 
