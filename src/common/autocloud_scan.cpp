@@ -289,7 +289,39 @@ static std::string BuildSteamCloudDocumentsPath(const std::string& steamPath,
 
 // AutoCloud rules loading
 
-// Check compat.vdf to detect Proton (matches CCompatManager::LoadPlatformOverrideCache).
+#ifndef _WIN32
+// Per-app compatibility tool chosen in Steam (Properties > Compatibility, or set
+// by a distribution's setup): config.vdf InstallConfigStore/Software/Valve/Steam/
+// CompatToolMapping/<appid>/name. Returns false when the app has no named tool.
+static bool ReadAppCompatTool(const std::string& steamPath, uint32_t appId, std::string& tool) {
+    std::ifstream f(FileUtil::Utf8ToPath(steamPath) / "config" / "config.vdf");
+    if (!f)
+        return false;
+    const std::string content((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    const std::string appIdStr = std::to_string(appId);
+    const char* sectionPath[] = {"InstallConfigStore", "Software", "Valve", "Steam",
+                                 "CompatToolMapping", appIdStr.c_str()};
+    tool.clear();
+    VdfUtil::ForEachFieldInSection(content, sectionPath, 6, [&](const VdfUtil::FieldInfo& field) {
+        if (ToLowerAscii(std::string(field.key)) == "name") {
+            tool = std::string(field.value);
+            return false;
+        }
+        return true;
+    });
+    return !tool.empty();
+}
+
+// Proton builds run the Windows version (proton_experimental, proton_9,
+// GE-Proton9-20, distribution aliases such as proton-stable). Other tools, such
+// as the Steam Linux Runtime containers, run the Linux version.
+static bool IsProtonTool(const std::string& tool) {
+    return ToLowerAscii(tool).find("proton") != std::string::npos;
+}
+#endif
+
+// Detect Proton like Steam: compat.vdf platform_overrides (CCompatManager::
+// LoadPlatformOverrideCache), then the app's compatibility tool in config.vdf.
 static AutoCloudEffectivePlatform DetectEffectivePlatform(const std::string& steamPath, uint32_t appId,
                                                           uint32_t accountId,
                                                           const std::filesystem::path& manifest) {
@@ -313,35 +345,55 @@ static AutoCloudEffectivePlatform DetectEffectivePlatform(const std::string& ste
             }
         }
     }
+
+    // Parse compat.vdf for platform_overrides.
+    bool haveCompatVdf = false;
+    if (!userId.empty()) {
+        std::filesystem::path compatPath = userdataPath / userId / "config" / "compat.vdf";
+        std::ifstream f(compatPath);
+        if (f) {
+            haveCompatVdf = true;
+            std::string content((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+            f.close();
+
+            std::string appIdStr = std::to_string(appId);
+            const char* sectionPath[] = {"platform_overrides", appIdStr.c_str()};
+
+            std::string dest, src;
+            VdfUtil::ForEachFieldInSection(content, sectionPath, 2, [&](const VdfUtil::FieldInfo& field) {
+                if (field.key == "dest") dest = std::string(field.value);
+                else if (field.key == "src") src = std::string(field.value);
+                return true;
+            });
+
+            if (dest == "linux" && src == "windows") {
+                LOG("DetectEffectivePlatform: app %u has platform override (dest=%s, src=%s) = Proton",
+                    appId, dest.c_str(), src.c_str());
+                return AutoCloudEffectivePlatform::Windows;
+            }
+        }
+    }
+
+    // A compatibility tool chosen for this app decides when compat.vdf has no override.
+    std::string tool;
+    if (ReadAppCompatTool(steamPath, appId, tool)) {
+        if (IsProtonTool(tool)) {
+            LOG("DetectEffectivePlatform: app %u uses compatibility tool '%s' = Proton",
+                appId, tool.c_str());
+            return AutoCloudEffectivePlatform::Windows;
+        }
+        LOG("DetectEffectivePlatform: app %u uses compatibility tool '%s' = native Linux",
+            appId, tool.c_str());
+        return AutoCloudEffectivePlatform::Current;
+    }
+
     if (userId.empty()) {
         LOG("DetectEffectivePlatform: no userdata folder found, assuming native");
         return AutoCloudEffectivePlatform::Current;
     }
 
-    // Parse compat.vdf for platform_overrides.
-    std::filesystem::path compatPath = userdataPath / userId / "config" / "compat.vdf";
-    std::ifstream f(compatPath);
-    if (f) {
-        std::string content((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
-        f.close();
-
-        std::string appIdStr = std::to_string(appId);
-        const char* sectionPath[] = {"platform_overrides", appIdStr.c_str()};
-        
-        std::string dest, src;
-        VdfUtil::ForEachFieldInSection(content, sectionPath, 2, [&](const VdfUtil::FieldInfo& field) {
-            if (field.key == "dest") dest = std::string(field.value);
-            else if (field.key == "src") src = std::string(field.value);
-            return true;
-        });
-
-        if (dest == "linux" && src == "windows") {
-            LOG("DetectEffectivePlatform: app %u has platform override (dest=%s, src=%s) = Proton",
-                appId, dest.c_str(), src.c_str());
-            return AutoCloudEffectivePlatform::Windows;
-        }
-
-        // App not listed in compat.vdf = native Linux.
+    if (haveCompatVdf) {
+        // App not listed in compat.vdf and no tool chosen = native Linux.
         LOG("DetectEffectivePlatform: app %u not in compat.vdf platform_overrides = native Linux",
             appId);
         return AutoCloudEffectivePlatform::Current;

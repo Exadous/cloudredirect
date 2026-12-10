@@ -704,6 +704,13 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND (NOT LINUX_32BIT OR CMAKE_SIZEOF_VOID_
     target_compile_options(linux_external_library_tests PRIVATE -ffunction-sections -fdata-sections -UNDEBUG)
     target_link_options(linux_external_library_tests PRIVATE -Wl,--gc-sections)
     add_test(NAME linux_external_library_tests COMMAND linux_external_library_tests)
+    add_executable(linux_compat_tool_tests tests/linux_compat_tool_tests.cpp
+        src/common/autocloud_scan.cpp src/common/vdf.cpp
+        src/platform/linux/platform_linux.cpp src/platform/linux/log.cpp)
+    target_include_directories(linux_compat_tool_tests PRIVATE src/common src/platform/linux)
+    target_compile_options(linux_compat_tool_tests PRIVATE -ffunction-sections -fdata-sections -UNDEBUG)
+    target_link_options(linux_compat_tool_tests PRIVATE -Wl,--gc-sections)
+    add_test(NAME linux_compat_tool_tests COMMAND linux_compat_tool_tests)
 endif()
 
 # ── UI (Windows only) ───────────────────────────────────────────────────
