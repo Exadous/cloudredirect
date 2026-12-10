@@ -1,4 +1,8 @@
 #include "cloud_hooks.h"
+#include "arch.h"
+#if defined(__aarch64__)
+#include "a64_resolver.h"
+#endif
 #include "cloud_intercept.h"
 #include "stats_hooks.h"
 #include "gamesplayed_hook.h"
@@ -104,7 +108,7 @@ using ParseFromArray_t   = int(*)(void* msg, const void* data, int len);
 static SerializeToArray_t g_serializeToArray = nullptr;
 static ParseFromArray_t   g_parseFromArray   = nullptr;
 
-#if defined(__x86_64__)
+#if CR_LINUX_LP64
 // MessageLite::ParseFromArray returns bool in AL, not an int in EAX. Calling
 // it through the legacy int-returning pointer can mistake stale upper bits
 // for success. Keep the adapter for the existing optional helper interface.
@@ -115,7 +119,7 @@ static int ParseFromArray64Adapter(void* msg, const void* data, int len) {
 }
 #endif
 
-#if !defined(__x86_64__)
+#if !CR_LINUX_LP64
 static sigjmp_buf g_protoJmpBuf;
 static volatile sig_atomic_t g_inProtoCall = 0;
 
@@ -194,7 +198,7 @@ static void* ScanForPattern(void* base, size_t size, const uint8_t* pattern, siz
     return nullptr;
 }
 
-#if defined(__x86_64__)
+#if CR_LINUX_LP64
 struct ExecSpan {
     uintptr_t start;
     uintptr_t end;
@@ -286,6 +290,18 @@ bool CloudHooks::ResolveProtobufHelpers(void* steamclientBase, size_t steamclien
     LOG("[Hook] x86-64 protobuf helpers: serialize=%p parse=%p (unique executable matches)",
         reinterpret_cast<void*>(g_serializeToArray), reinterpret_cast<void*>(g_parseFromArray64));
     return g_serializeToArray && g_parseFromArray;
+#elif defined(__aarch64__)
+    // Same helpers as x86-64 (GetCachedSize at +0x50; Clear at +0x28 then the
+    // parser in mode 1), matched as masked instruction words in a64_resolver.h.
+    std::vector<LinuxKv64::Range> ranges;
+    for (const auto& span : CollectExecutableSpans(steamclientBase, steamclientSize))
+        ranges.push_back({span.start, span.end, true, false});
+    g_serializeToArray = reinterpret_cast<SerializeToArray_t>(LinuxA64::FindSerializeToArray(ranges));
+    g_parseFromArray64 = reinterpret_cast<ParseFromArray64_t>(LinuxA64::FindParseFromArray(ranges));
+    g_parseFromArray = g_parseFromArray64 ? &ParseFromArray64Adapter : nullptr;
+    LOG("[Hook] AArch64 protobuf helpers: serialize=%p parse=%p (unique executable matches)",
+        reinterpret_cast<void*>(g_serializeToArray), reinterpret_cast<void*>(g_parseFromArray64));
+    return g_serializeToArray && g_parseFromArray;
 #else
     // Find SerializeToArray by its unique 16-byte signature
     void* serialize = ScanForPattern(steamclientBase, steamclientSize, kSerializeSig, sizeof(kSerializeSig));
@@ -331,7 +347,7 @@ static std::vector<uint8_t> SerializeMessage(void* msg) {
     uintptr_t* vtable = *reinterpret_cast<uintptr_t**>(msg);
     if (!vtable || !vtable[9]) return {};
     using ByteSizeFn = size_t(*)(void*);
-#if !defined(__x86_64__)
+#if !CR_LINUX_LP64
     ProtoCrashGuard guard;
     int sig = sigsetjmp(g_protoJmpBuf, 1);
     if (sig != 0) {
@@ -357,7 +373,7 @@ static std::vector<uint8_t> SerializeMessage(void* msg) {
 static bool ParseIntoMessage(void* msg, const uint8_t* data, size_t len) {
     if (!msg || !g_parseFromArray || !data || len == 0) return false;
     if (len > (size_t)INT_MAX) return false;
-#if !defined(__x86_64__)
+#if !CR_LINUX_LP64
     ProtoCrashGuard guard;
     int sig = sigsetjmp(g_protoJmpBuf, 1);
     if (sig != 0) {
@@ -378,11 +394,11 @@ static const uint8_t* SerializeBodyTL(void* bodyObj, size_t* outLen) {
 }
 
 bool CloudHooks::InstallGamesPlayedObserver(uintptr_t steamclientBase, size_t steamclientSize) {
-#if defined(__x86_64__)
+#if CR_LINUX_LP64
     // The GamesPlayed observer still describes i386 structures and emits i386
     // detours. The live playtime writer needs no detour on x86-64: it is found
     // by pattern and fed through the transport hook (see live_playtime.cpp).
-    LOG("[GamesPlayed] x86-64 send observer disabled (legacy i386 ABI)");
+    LOG("[GamesPlayed] 64-bit send observer disabled (legacy i386 ABI)");
     LivePlaytime::Resolve(steamclientBase, steamclientSize, g_parseFromArray);
     return true;
 #else

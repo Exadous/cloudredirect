@@ -1,8 +1,11 @@
 #include "vtable_hook.h"
+#include "arch.h"
 #include "log.h"
 #include "cloud_hooks.h"
 
 #include <algorithm>
+#include <atomic>
+#include <cerrno>
 #include <cstdio>
 #include <cstring>
 #include <cinttypes>
@@ -22,7 +25,7 @@ static constexpr const char RTTI_NAME[] = "30CClientUnifiedServiceTransport";
 struct MapRange { uintptr_t start; uintptr_t end; };
 static std::vector<MapRange> g_readableRanges;
 static std::vector<MapRange> g_writableRanges;
-#if defined(__x86_64__)
+#if CR_LINUX_LP64
 static std::vector<MapRange> g_executableRanges;
 #endif
 static uintptr_t g_cachedSteamBase = 0;
@@ -68,7 +71,7 @@ uintptr_t VtableHook::FindSteamclient(size_t& outSize)
     uintptr_t labeledMax = 0;
     g_readableRanges.clear();
     g_writableRanges.clear();
-#if defined(__x86_64__)
+#if CR_LINUX_LP64
     g_executableRanges.clear();
 #endif
     g_cachedSteamBase = 0;
@@ -111,7 +114,7 @@ uintptr_t VtableHook::FindSteamclient(size_t& outSize)
                   (void*)labeledMin, (void*)base, labeledMin - base);
     }
 
-#if defined(__x86_64__)
+#if CR_LINUX_LP64
     // The final PT_LOAD contains anonymous .bss past the last file-labelled
     // mapping. Protobuf default instances and the engine global live there.
     if (CanReadMemory(reinterpret_cast<void*>(base), sizeof(Elf64_Ehdr))) {
@@ -145,7 +148,7 @@ uintptr_t VtableHook::FindSteamclient(size_t& outSize)
 
         if (end_addr <= scanLo || start_addr >= scanHi) continue;
 
-#if defined(__x86_64__)
+#if CR_LINUX_LP64
         if (perms[2] == 'x' && start_addr < labeledMax && end_addr > base)
             g_executableRanges.push_back({std::max(start_addr, base), std::min(end_addr, labeledMax)});
 #endif
@@ -190,14 +193,47 @@ bool VtableHook::GetCachedSteamclient(uintptr_t& outBase, size_t& outSize,
 }
 
 // /dev/null does not dereference the write buffer, so write() is not a memory
-// probe. Ask the kernel to copy from our address space and reject partial reads.
+// probe. Ask the kernel to copy from our address space and reject partial
+// reads. Where process_vm_readv is missing (ENOSYS under qemu-user or some
+// seccomp profiles), a pipe write gives the same fault check: the kernel
+// copies from the source and returns EFAULT for unreadable bytes.
+static bool PipeCopy(void* output, const void* address, size_t size)
+{
+    int fds[2];
+    if (pipe2(fds, O_CLOEXEC) != 0)
+        return false;
+    bool ok = true;
+    for (size_t offset = 0; ok && offset < size;) {
+        const size_t chunk = size - offset > 4096 ? 4096 : size - offset;
+        ok = write(fds[1], static_cast<const char*>(address) + offset, chunk) ==
+                 static_cast<ssize_t>(chunk) &&
+             read(fds[0], static_cast<char*>(output) + offset, chunk) == static_cast<ssize_t>(chunk);
+        offset += chunk;
+    }
+    close(fds[0]);
+    close(fds[1]);
+    return ok;
+}
+
+static bool KernelCopy(void* output, const void* address, size_t size)
+{
+    static std::atomic<bool> noVmReadv{false};
+    if (!noVmReadv.load(std::memory_order_relaxed)) {
+        iovec local{output, size};
+        iovec remote{const_cast<void*>(address), size};
+        const ssize_t copied = process_vm_readv(getpid(), &local, 1, &remote, 1, 0);
+        if (copied >= 0 || errno != ENOSYS)
+            return copied == static_cast<ssize_t>(size);
+        noVmReadv.store(true, std::memory_order_relaxed);
+    }
+    return PipeCopy(output, address, size);
+}
+
 bool VtableHook::ReadMemory(const void* address, void* output, size_t size)
 {
     if (size > UINTPTR_MAX - reinterpret_cast<uintptr_t>(address))
         return false;
-    iovec local{output, size};
-    iovec remote{const_cast<void*>(address), size};
-    return process_vm_readv(getpid(), &local, 1, &remote, 1, 0) == static_cast<ssize_t>(size);
+    return KernelCopy(output, address, size);
 }
 
 static bool CanReadMemory(const void* addr, size_t len)
@@ -208,9 +244,7 @@ static bool CanReadMemory(const void* addr, size_t len)
     size_t offset = 0;
     while (offset < len) {
         const size_t chunk = (len - offset > sizeof(scratch)) ? sizeof(scratch) : len - offset;
-        iovec local{scratch, chunk};
-        iovec remote{reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(addr) + offset), chunk};
-        if (process_vm_readv(getpid(), &local, 1, &remote, 1, 0) != static_cast<ssize_t>(chunk))
+        if (!KernelCopy(scratch, reinterpret_cast<const char*>(addr) + offset, chunk))
             return false;
         offset += chunk;
     }
@@ -269,7 +303,7 @@ static const uintptr_t* FindPointerValue(uintptr_t primary, uintptr_t fallback,
     return nullptr;
 }
 
-#if defined(__x86_64__)
+#if CR_LINUX_LP64
 static void** FindTransportTable(uintptr_t typeinfo, uintptr_t base, size_t size)
 {
     void** match = nullptr;
@@ -356,7 +390,7 @@ void** VtableHook::FindTransportVtable(uintptr_t steamBase, size_t steamSize)
     }
 
     // Find vtable: scan for [offset_to_top=0, typeinfo_ptr] header
-#if defined(__x86_64__)
+#if CR_LINUX_LP64
     void** vtableFuncs = FindTransportTable(typeinfoAddr, steamBase, steamSize);
     if (!vtableFuncs) {
         Log::Error("No unique CClientUnifiedServiceTransport vtable with executable slots");
@@ -530,8 +564,30 @@ static bool IsLikelyAppCloudEnabledSlot(void** vtable, size_t slotIndex, uintptr
     uint32_t treeOffset = 0;
     memcpy(&treeOffset, p + 20, sizeof(treeOffset));
     return treeOffset > 0 && treeOffset < 0x4000 && (treeOffset & 3) == 0;
-#endif
-
+#elif defined(__aarch64__)
+    // BIsAppCloudEnabled(uint32 appId), AAPCS64: this in x0, appId in w1.
+    //   stp x29, x30, [sp, #-0x40]! ; mov x29, sp ; stp x19, x20, [sp, #0x10]
+    //   mov x20, x0 ; mov w19, w1 ; cbz w1, <none>
+    //   ldr w2, [x20, #tree] ; cmn w2, #1      (per-app override tree root)
+    // The tree offset is not pinned, like the x86-64 check (0x300 in 1792620744).
+    static constexpr uint32_t words[] = {
+        0xa9bc7bfd, 0x910003fd, 0xa90153f3, 0xaa0003f4, 0x2a0103f3, 0x34000001, 0xb9400282, 0x3100045f};
+    static constexpr uint32_t masks[] = {
+        0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff, 0xff00001f, 0xffc003ff, 0xffffffff};
+    uint32_t w[8];
+    memcpy(w, p, sizeof(w));
+    // SLSsteam may own a 16-byte entry detour: ldr x16|x17, #8 ; br|ret same ;
+    // .quad target. The untouched body still identifies the method, and our
+    // saved original keeps calling through its detour.
+    const unsigned reg = w[0] & 31;
+    const bool detoured = (w[0] & ~31u) == 0x58000040u && (reg == 16 || reg == 17) &&
+        (w[1] == (0xd61f0000u | (reg << 5)) || w[1] == (0xd65f0000u | (reg << 5)));
+    for (size_t i = detoured ? 4 : 0; i < 8; ++i)
+        if ((w[i] & masks[i]) != words[i])
+            return false;
+    const uint32_t treeOffset = ((w[6] >> 10) & 0xfff) * 4;
+    return treeOffset > 0 && treeOffset < 0x4000;
+#else
     // Pattern A (older builds): args passed via esp offsets
     //   +0:  55 57 56 53 E8 ?? ?? ?? ??  (push ebp/edi/esi/ebx + call PIC thunk)
     //   +9:  81 C3 ?? ?? ?? ??          (add ebx, imm32)
@@ -560,29 +616,8 @@ static bool IsLikelyAppCloudEnabledSlot(void** vtable, size_t slotIndex, uintptr
         p[23] == 0x85 && p[24] == 0xC0 &&
         p[25] == 0x0F && p[26] == 0x84)
         return true;
-
-#if defined(__aarch64__)
-    // Pattern C (AArch64): BIsAppCloudEnabled(uint32 appId) entry sequence.
-    //   +0:  a9bc7bfd  stp x29, x30, [sp, #-0x40]!
-    //   +4:  910003fd  mov x29, sp
-    //   +8:  a90153f3  stp x19, x20, [sp, #0x10]
-    //   +12: aa0003f4  mov x20, x0            (this)
-    //   +16: 2a0103f3  mov w19, w1            (appId)
-    //   +20: 34?? 0000 cbz w1, <notfound>    (null check on appId; branch imm wildcarded)
-    //   +24: b9430282  ldr w2, [x20, #0x300]  (app-id table sentinel)
-    //   +28: 3100045f  cmn w2, #1
-    if (p[0x00] == 0xFD && p[0x01] == 0x7B && p[0x02] == 0xBC && p[0x03] == 0xA9 &&
-        p[0x04] == 0xFD && p[0x05] == 0x03 && p[0x06] == 0x00 && p[0x07] == 0x91 &&
-        p[0x08] == 0xF3 && p[0x09] == 0x53 && p[0x0A] == 0x01 && p[0x0B] == 0xA9 &&
-        p[0x0C] == 0xF4 && p[0x0D] == 0x03 && p[0x0E] == 0x00 && p[0x0F] == 0xAA &&
-        p[0x10] == 0xF3 && p[0x11] == 0x03 && p[0x12] == 0x01 && p[0x13] == 0x2A &&
-        (p[0x14] & 0x1F) == 0x01 && p[0x16] == 0x00 && p[0x17] == 0x34 &&
-        p[0x18] == 0x82 && p[0x19] == 0x02 && p[0x1A] == 0x43 && p[0x1B] == 0xB9 &&
-        p[0x1C] == 0x5F && p[0x1D] == 0x04 && p[0x1E] == 0x00 && p[0x1F] == 0x31)
-        return true;
-#endif
-
     return false;
+#endif
 }
 
 static size_t ResolveCloudEnabledSlot(void** vtable, uintptr_t steamBase, size_t steamSize)
@@ -650,12 +685,12 @@ void** VtableHook::FindRemoteStorageVtable(uintptr_t steamBase, size_t steamSize
                     break;
                 }
                 vtableFuncs = candidate;
-#if !defined(__x86_64__)
+#if !CR_LINUX_LP64
                 break;
 #endif
             }
         }
-#if !defined(__x86_64__)
+#if !CR_LINUX_LP64
         if (vtableFuncs) break;
 #endif
     }

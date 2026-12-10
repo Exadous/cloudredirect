@@ -1,4 +1,8 @@
 #include "live_playtime.h"
+#include "arch.h"
+#if defined(__aarch64__)
+#include "a64_resolver.h"
+#endif
 #include "log.h"
 #include "memory_protection.h"
 #include "protobuf.h"
@@ -15,15 +19,17 @@
 
 namespace LivePlaytime {
 
-#if defined(__x86_64__)
-// x86-64: no detours. Steam's GetLastPlayedTimes job sends through the
+#if CR_LINUX_LP64
+// 64-bit clients (x86-64 and AArch64): no detours. Steam's GetLastPlayedTimes job sends through the
 // CClientUnifiedServiceTransport embedded in CUser and then calls the writer
 //   uint32 writer(CUser*, Game** games, int count)
 // which, per game, calls CUser::SetAppLastPlayedTime (callback 1020070) and,
 // when playtime_forever is present, updates the minutes-played record
 // (callback 1020046). We reach the same writer:
 //   - writer:  found by pattern (the setter's "cmp esi,0x301" + "mov esi,1020070";
-//              the writer is the setter caller that also loads 1020046)
+//              the writer is the setter caller that also loads 1020046). AArch64
+//              uses the same anchors ("cmp w1,#0x301", w1 = 1020070 / 1020046
+//              at the calls) through the register tracker in a64_resolver.h.
 //   - CUser:   the slot-5 transport `this` seen for Player.ClientGetLastPlayedTimes
 //              lies inside CUser; walk back to the object whose RTTI is "5CUser"
 //   - layout:  the writer reads only plain fields of each Game; their offsets are
@@ -62,6 +68,7 @@ static bool ReadAt(uintptr_t addr, T& out) {
     return VtableHook::ReadMemory(reinterpret_cast<const void*>(addr), &out, sizeof(T));
 }
 
+#if defined(__x86_64__)
 static const uint8_t* Find(const uint8_t* p, const uint8_t* end,
                            const uint8_t* needle, size_t len) {
     for (; p + len <= end; ++p)
@@ -79,6 +86,7 @@ static const uint8_t* FuncStart(const uint8_t* p, const uint8_t* lo, size_t maxB
     }
     return nullptr;
 }
+#endif
 
 bool Resolve(uintptr_t base, size_t size, ParseFromArrayFn) {
     std::vector<VtableHook::MappedRange> ranges;
@@ -90,6 +98,19 @@ bool Resolve(uintptr_t base, size_t size, ParseFromArrayFn) {
     }
     g_scBase = base ? base : cachedBase;
     g_scSize = size ? size : cachedSize;
+
+#if defined(__aarch64__)
+    std::vector<LinuxA64::Range> a64;
+    for (const auto& r : ranges)
+        a64.push_back({r.start, r.end, r.executable, r.writable});
+    LinuxA64::PlaytimeWriter found;
+    if (!LinuxA64::FindPlaytimeWriter(a64, found)) {
+        LOG("[Stats] LivePlaytime: SetAppLastPlayedTime/writer not found uniquely -- live push disabled");
+        return false;
+    }
+    const auto* setter = reinterpret_cast<const uint8_t*>(found.setter);
+    const auto* writer = reinterpret_cast<const uint8_t*>(found.writer);
+#else
 
     static const uint8_t kCmpEsi301[]  = {0x81, 0xFE, 0x01, 0x03, 0x00, 0x00};  // cmp esi,0x301
     static const uint8_t kCbLastPlayed[] = {0xBE, 0xA6, 0x90, 0x0F, 0x00};      // mov esi,1020070
@@ -140,6 +161,7 @@ bool Resolve(uintptr_t base, size_t size, ParseFromArrayFn) {
             writerHits);
         return false;
     }
+#endif
 
     g_writer64 = reinterpret_cast<WriterFn64>(const_cast<uint8_t*>(writer));
     LOG("[Stats] LivePlaytime: SetAppLastPlayedTime @ +0x%zx, writer @ +0x%zx",
@@ -749,6 +771,6 @@ void DrainOnNetThread() {
         Apply(body);
 }
 
-#endif // !__x86_64__
+#endif // i386
 
 } // namespace LivePlaytime

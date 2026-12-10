@@ -10,18 +10,20 @@ static void require(bool condition) {
     }
 }
 
-int main() {
+static void CheckLayout(uint32_t rootOffset, uint32_t nodesOffset) {
     using namespace SteamKvInjector;
-    alignas(8) std::array<uint8_t, 0x48> cache{};
+    g_treeRootOffset = rootOffset;
+    g_treeNodesOffset = nodesOffset;
+    alignas(8) std::array<uint8_t, 0x88> cache{};
     alignas(8) std::array<uint8_t, 64> nodes{};
     const auto setIndex = [&](size_t offset, int32_t value) {
         std::memcpy(nodes.data() + offset, &value, sizeof(value));
     };
     const auto setRoot = [&](int32_t value) {
-        std::memcpy(cache.data() + 0x28, &value, sizeof(value));
+        std::memcpy(cache.data() + rootOffset, &value, sizeof(value));
     };
     const auto setNodes = [&](uintptr_t value) {
-        std::memcpy(cache.data() + 0x40, &value, sizeof(value));
+        std::memcpy(cache.data() + nodesOffset, &value, sizeof(value));
     };
     int appInfo = 0;
     void* expected = &appInfo;
@@ -46,5 +48,12 @@ int main() {
     setNodes(UINTPTR_MAX - 16);
     require(ResolveAppInfo(cache.data(), 100) == nullptr);
     require(ResolveAppInfo(nullptr, 100) == nullptr);
+}
+
+int main() {
+    CheckLayout(0x28, 0x40); // x86-64
+    CheckLayout(0x68, 0x80); // AArch64
+    SteamKvInjector::g_treeRootOffset = 0; // unresolved layout: no reads
+    require(SteamKvInjector::ResolveAppInfo(reinterpret_cast<void*>(1), 100) == nullptr);
     std::puts("KV lookup and corrupt-pointer checks passed");
 }

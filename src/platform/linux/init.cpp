@@ -1,6 +1,7 @@
 // cloud_redirect.so entry point
 
 #include "vtable_hook.h"
+#include "arch.h"
 
 // Exported version string for update detection by UI
 #ifndef CR_VERSION_STRING
@@ -20,6 +21,7 @@ const char* CR_GetVersion() { return CR_VERSION_STRING; }
 
 #include <dlfcn.h>
 #include <unistd.h>
+#include <climits>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
@@ -289,7 +291,7 @@ static void DoInit()
     // Resolve every mandatory ABI-dependent operation before modifying Steam.
     // A partial port must not report success or intercept RPCs it cannot decode.
     bool pbOk = CloudHooks::ResolveProtobufHelpers(reinterpret_cast<void*>(steamBase), steamSize);
-#if defined(__x86_64__)
+#if CR_LINUX_LP64
     if (!pbOk || !SteamKvInjector::Init()) {
         Log::Error("Init failed: required protobuf/KV ABI could not be resolved; no hooks installed");
         Notify("Incompatible Steam client - hooks disabled", true);
@@ -355,7 +357,7 @@ static void DoInit()
             LegacyMetadataCleanup::PruneSteamUserdata(steamPath);
     }
 
-#if !defined(__x86_64__)
+#if !CR_LINUX_LP64
     SteamKvInjector::Init();
 #endif
 
@@ -758,6 +760,27 @@ static bool IsContainedSteamClient()
         access("/run/pressure-vessel", F_OK) == 0;
 }
 
+#if defined(__aarch64__)
+// The native arm64 client (steamrtarm64/steam) runs on the host without a
+// container or a separate bootstrap; it is the steam executable that sits
+// next to its steamclient.so.
+static bool IsNativeSteamClient()
+{
+    char exe[PATH_MAX];
+    const ssize_t n = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+    if (n <= 0)
+        return false;
+    exe[n] = '\0';
+    char* slash = strrchr(exe, '/');
+    if (!slash || static_cast<size_t>(slash - exe) + sizeof("/steamclient.so") > sizeof(exe))
+        return false;
+    strcpy(slash, "/steamclient.so");
+    return access(exe, F_OK) == 0;
+}
+#else
+static bool IsNativeSteamClient() { return false; }
+#endif
+
 __attribute__((constructor))
 static void OnLoad()
 {
@@ -769,7 +792,7 @@ static void OnLoad()
     // and Steam starts its web helpers within the first second, long before
     // steamclient is mapped, so they would inherit the preload and map this
     // library (steamwebhelper crashes). Elsewhere DoInit cleans up later.
-    if (proc == "steam" && IsContainedSteamClient())
+    if (proc == "steam" && (IsContainedSteamClient() || IsNativeSteamClient()))
         CleanLdPreload();
 
     EnsureLogInit();

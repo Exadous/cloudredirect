@@ -1,4 +1,5 @@
 #include "gamesplayed_hook.h"
+#include "arch.h"
 #include "stats_handlers.h"
 #include "metadata_sync.h"
 #include "live_playtime.h"
@@ -12,13 +13,13 @@
 
 namespace GamesPlayedHook {
 
-#if defined(__x86_64__)
+#if CR_LINUX_LP64
 // The legacy observer below emits i386 pushad/PIC trampolines and reads the
 // 32-bit CProtoBufMsg layout. Never apply those bytes to a 64-bit client. Cloud
 // save RPC hooks do not depend on this optional playtime/achievement observer.
 void SetSerializer(SerializeBodyFn) {}
 bool Install(uintptr_t, size_t) {
-    LOG("[GamesPlayed] x86-64 send observer is not implemented; inline patch skipped");
+    LOG("[GamesPlayed] 64-bit send observer is not implemented; inline patch skipped");
     return false;
 }
 bool Remove() { return true; }

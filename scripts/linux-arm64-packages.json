@@ -1,0 +1,70 @@
+[
+  {
+    "Package": "gcc-10-base",
+    "Version": "10.2.1-6",
+    "Filename": "pool/main/g/gcc-10/gcc-10-base_10.2.1-6_arm64.deb",
+    "SHA256": "7d782bece7b4a36bed045a7e17d17244cb8f7e4732466091b01412ebf215defb"
+  },
+  {
+    "Package": "libgcc-10-dev",
+    "Version": "10.2.1-6",
+    "Filename": "pool/main/g/gcc-10/libgcc-10-dev_10.2.1-6_arm64.deb",
+    "SHA256": "80fc73d339ada2e194175afe83cd89014565242153b6e3c2128849d8817da367"
+  },
+  {
+    "Package": "libgcc-s1",
+    "Version": "10.2.1-6",
+    "Filename": "pool/main/g/gcc-10/libgcc-s1_10.2.1-6_arm64.deb",
+    "SHA256": "e2fcdb378d3c1ad1bcb64d4fb6b37aab44011152beca12a4944f435a2582df1f"
+  },
+  {
+    "Package": "libstdc++-10-dev",
+    "Version": "10.2.1-6",
+    "Filename": "pool/main/g/gcc-10/libstdc++-10-dev_10.2.1-6_arm64.deb",
+    "SHA256": "cee7ca63613b50a8a51cc670db385c7e6d1181b72c94148fc8b7992e4570782d"
+  },
+  {
+    "Package": "libstdc++6",
+    "Version": "10.2.1-6",
+    "Filename": "pool/main/g/gcc-10/libstdc++6_10.2.1-6_arm64.deb",
+    "SHA256": "7869aa540cc46e9f3d4267d5bde2af0e5b429a820c1d6f1a4cfccfe788c31890"
+  },
+  {
+    "Package": "libc-dev-bin",
+    "Version": "2.31-13+deb11u11",
+    "Filename": "pool/main/g/glibc/libc-dev-bin_2.31-13+deb11u11_arm64.deb",
+    "SHA256": "34b060a72c2e4c4f537e4e91960554919b7627d19f67506a28814f1f8a78ae9a"
+  },
+  {
+    "Package": "libc6",
+    "Version": "2.31-13+deb11u11",
+    "Filename": "pool/main/g/glibc/libc6_2.31-13+deb11u11_arm64.deb",
+    "SHA256": "baaa9aa184e2f21738c5819055e6740cc5b22f198e3f416e33f82b40ff6933d8"
+  },
+  {
+    "Package": "libc6-dev",
+    "Version": "2.31-13+deb11u11",
+    "Filename": "pool/main/g/glibc/libc6-dev_2.31-13+deb11u11_arm64.deb",
+    "SHA256": "28d478134722dcd4b0bd2045a199301d18713bf95947b9fce66634e7aeacab2e"
+  },
+  {
+    "Package": "linux-libc-dev",
+    "Version": "5.10.223-1",
+    "Filename": "pool/main/l/linux/linux-libc-dev_5.10.223-1_arm64.deb",
+    "SHA256": "8b6374a64412d33eac61d74f77b8f932da4b8a707ea8a614791e2a35b8917618"
+  },
+  {
+    "Package": "libgcc-12-dev",
+    "Version": "12.5.0-8ubuntu2~20~ppa3",
+    "Filename": "pool/main/g/gcc-12/libgcc-12-dev_12.5.0-8ubuntu2~20~ppa3_arm64.deb",
+    "SHA256": "d5295a0dcc4ed2f6d2cda1a003f4c8129bce0a202c32b021abd55badb7690f98",
+    "BaseURL": "https://ppa.launchpadcontent.net/ubuntu-toolchain-r/test/ubuntu/"
+  },
+  {
+    "Package": "libstdc++-12-dev",
+    "Version": "12.5.0-8ubuntu2~20~ppa3",
+    "Filename": "pool/main/g/gcc-12/libstdc++-12-dev_12.5.0-8ubuntu2~20~ppa3_arm64.deb",
+    "SHA256": "8a88286225e9eb8ce1793d61b0806d9fadb803b36e2c8bae8624a5f59123c01f",
+    "BaseURL": "https://ppa.launchpadcontent.net/ubuntu-toolchain-r/test/ubuntu/"
+  }
+]
