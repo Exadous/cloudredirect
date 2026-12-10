@@ -585,6 +585,14 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SIZEOF_VOID_P EQUAL 8 AND NOT LI
     endif()
 endif()
 
+# Tests started through "cmake -E env" bypass CMAKE_CROSSCOMPILING_EMULATOR, so a
+# cross build runs them through the kernel's binfmt QEMU handler. Point that
+# QEMU at the sysroot's dynamic loader, which the build host need not have.
+set(CR_TEST_ENV_CROSS)
+if(CMAKE_CROSSCOMPILING AND CMAKE_SYSROOT)
+    set(CR_TEST_ENV_CROSS "QEMU_LD_PREFIX=${CMAKE_SYSROOT}")
+endif()
+
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SIZEOF_VOID_P EQUAL 8
    AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64|aarch64|arm64)$" AND NOT LINUX_32BIT)
     # Both resolvers are portable scanners; each runs on either 64-bit host.
@@ -625,7 +633,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SIZEOF_VOID_P EQUAL 8
     target_link_libraries(linux_preload_lifecycle_tests PRIVATE dl)
     add_dependencies(linux_preload_lifecycle_tests cloud_redirect)
     file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/preload-fixture/config/CloudRedirect")
-    add_test(NAME linux_preload_lifecycle_tests COMMAND ${CMAKE_COMMAND} -E env
+    add_test(NAME linux_preload_lifecycle_tests COMMAND ${CMAKE_COMMAND} -E env ${CR_TEST_ENV_CROSS}
         "XDG_CONFIG_HOME=${CMAKE_CURRENT_BINARY_DIR}/preload-fixture/config"
         "LD_LIBRARY_PATH=$<TARGET_FILE_DIR:cloud_redirect>"
         "LD_PRELOAD=$<TARGET_FILE_NAME:cloud_redirect>"
@@ -668,7 +676,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND (NOT LINUX_32BIT OR CMAKE_SIZEOF_VOID_
     set_target_properties(linux_notify_fixture PROPERTIES OUTPUT_NAME notify SOVERSION 4
         LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/notify-fixture")
     foreach(urgency IN ITEMS normal critical)
-        add_test(NAME linux_startup_notification_${urgency} COMMAND ${CMAKE_COMMAND} -E env
+        add_test(NAME linux_startup_notification_${urgency} COMMAND ${CMAKE_COMMAND} -E env ${CR_TEST_ENV_CROSS}
             "LD_LIBRARY_PATH=$<TARGET_FILE_DIR:linux_notify_fixture>"
             "DBUS_SESSION_BUS_ADDRESS=unix:path=/dev/null"
             $<TARGET_FILE:cloud_redirect_cli> --startup-notification ${urgency} ${urgency})
