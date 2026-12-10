@@ -4,6 +4,8 @@
 
 > **This is a community-maintained fork of [crghofficial/cloudredirect](https://github.com/crghofficial/cloudredirect).** The original project has had no commits since October 2026, its open pull requests went unanswered for weeks, and the last release stopped working on current Steam builds. This fork collects those pull requests plus new fixes so CloudRedirect works again. See [What this fork changes](#what-this-fork-changes).
 >
+> **The changes made in this fork are written with AI assistance.** See [AI disclosure](#ai-disclosure).
+>
 > The upstream author's warning still applies: **only download CloudRedirect from GitHub (this fork's [Releases](https://github.com/exadous/cloudredirect/releases) or the original repository). Other websites are not operated or endorsed by either project, and at least one fake site was distributing malware.**
 
 > ****This software is experimental and under active development.**** The underlying techniques are fairly insane. What this software tries to do is nuts to attempt. This software could damage your save files and probably will! It could overwrite your saves, cause weird conflicts, make your saves disappear, make you cry. Back up any saves you care about before using this software.
@@ -15,6 +17,12 @@ But it probably won't. It's been very solid for a long time.
 ## What this fork changes
 
 Based on upstream `master` (v2.6.6 sources, last release v2.6.5). First fork release: **v2.6.7**; fixes from other community forks: **v2.6.8**; playtime sync between PCs and Linux release files: **v2.7.0**; Linux ARM64 support: **v2.8.0**.
+
+### AI disclosure
+
+The changes made in this fork are written with AI assistance: Anthropic's Claude, through Claude Code. That covers the code, the tests, the analysis of new Steam builds, the documentation and the release notes. The maintainer decides what gets changed, and each change is tested in Steam on real hardware (Windows, Linux x86-64 and an ARM64 handheld) before it is released.
+
+This applies to everything listed under "New in this fork", "Playtime between PCs" and later releases. The merged upstream pull requests and the fixes ported from other community forks are their authors' work (credited in the sections below); only adapting them to this fork was done with AI assistance.
 
 ### Merged upstream pull requests
 
