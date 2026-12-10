@@ -54,7 +54,7 @@ The arm64 path uses the same vtable and RTTI discovery as x86-64. `src/platform/
 
 The isolated build runs CTest for the pending-operation journal, resolver rejection cases, corrupt tree pointers, concurrent protobuf calls, launcher exit and external Proton library paths. Native builds with Qt Core also test architecture validation, failed file replacements and repair of an incomplete CLI installation via the deployer.
 
-The Linux workflow builds x86-64 and i386 libraries and runs their tests on each pull request. It also builds the Qt UI and produces Steam-compatible native artifacts. These jobs do not require a Steam account or cloud credentials.
+The Linux workflow builds x86-64, i386 and arm64 libraries and runs their tests on each pull request. The arm64 job cross-builds with `scripts/build-linux64.sh arm64` and runs the tests under QEMU. It also builds the Qt UI and produces Steam-compatible native artifacts. These jobs do not require a Steam account or cloud credentials.
 
 For an installed Steam client, run the additional read-only probes with its absolute `steamclient.so` path and the Steam library directory in `LD_LIBRARY_PATH`.
 
