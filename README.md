@@ -77,7 +77,7 @@ Each fix was checked against this fork first and only taken if the bug was prese
 
 - **Google Drive is unreliable.** CloudRedirect signs in to Google Drive with a shared public OAuth client that belongs to someone else. Google now limits that client to very few requests per minute per user, so uploads fail with `Quota exceeded … Units per minute per user` and saves may not sync. Steam can also sit on "checking cloud status" when launching a game, and take a minute or more to exit. The backoff above reduces the errors but cannot remove the limit. **Use OneDrive, Cloudflare R2, an S3-compatible bucket or a local/mapped folder instead.**
 - **Linux doesn't update automatically from this fork.** The Flatpak repository and the Headcrab installer still download the original project's builds. Install this fork's Linux files by hand, see [Updating on Linux](#updating-on-linux).
-- **Linux ARM64** has been tested on one handheld with the arm64 Steam client 1792620744. A different Steam client build may not be recognized; CloudRedirect then shows "Incompatible Steam client - hooks disabled" and Steam runs without it.
+- **Linux ARM64** has been tested on one handheld with the arm64 Steam client 1792618285. A different Steam client build may not be recognized; CloudRedirect then shows "Incompatible Steam client - hooks disabled" and Steam runs without it.
 - **Linux:** before v2.6.8, `steamwebhelper` could crash and games wouldn't launch while the library was preloaded. v2.6.8 includes a fix, and the fork has run without the crash on CachyOS (x86-64 Steam with SLSsteam) since. If it still happens, set the game's launch options to `env -u LD_PRELOAD %command%`.
 
 ## What it does

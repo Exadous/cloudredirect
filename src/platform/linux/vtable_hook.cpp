@@ -569,7 +569,7 @@ static bool IsLikelyAppCloudEnabledSlot(void** vtable, size_t slotIndex, uintptr
     //   stp x29, x30, [sp, #-0x40]! ; mov x29, sp ; stp x19, x20, [sp, #0x10]
     //   mov x20, x0 ; mov w19, w1 ; cbz w1, <none>
     //   ldr w2, [x20, #tree] ; cmn w2, #1      (per-app override tree root)
-    // The tree offset is not pinned, like the x86-64 check (0x300 in 1792620744).
+    // The tree offset is not pinned, like the x86-64 check (0x300 in 1792618285).
     static constexpr uint32_t words[] = {
         0xa9bc7bfd, 0x910003fd, 0xa90153f3, 0xaa0003f4, 0x2a0103f3, 0x34000001, 0xb9400282, 0x3100045f};
     static constexpr uint32_t masks[] = {

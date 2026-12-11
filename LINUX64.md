@@ -66,7 +66,7 @@ LD_LIBRARY_PATH=/path/to/steamrt64 build-steamrt64/linux64_steam_protobuf_smoke 
 
 These probes passed against Steam builds 1792618285 and 1794536281.
 
-For the arm64 client, `linux_a64_resolver_tests` takes an arm64 `steamclient.so` path and runs on any 64-bit host. `linux_vtable_probe` from the arm64 build runs on the device. Both passed against the arm64 client 1792620744 and the client in `linuxarm64/`.
+For the arm64 client, `linux_a64_resolver_tests` takes an arm64 `steamclient.so` path and runs on any 64-bit host. `linux_vtable_probe` from the arm64 build runs on the device. Both passed against the arm64 client 1792618285 and the client in `linuxarm64/`.
 
 ```sh
 build-arm64/linux_a64_resolver_tests /path/to/steamrtarm64/steamclient.so
