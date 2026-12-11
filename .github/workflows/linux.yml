@@ -99,3 +99,26 @@ jobs:
             flatpak/cloud_redirect.so
             flatpak/cloud_redirect_cli
           if-no-files-found: error
+
+  arm64:
+    name: Linux ARM64 cross-build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang llvm cmake ninja-build make binutils perl \
+            binutils-aarch64-linux-gnu qemu-user-static
+          # Without user-mode QEMU the arm64 tests cannot run on this runner.
+          command -v qemu-aarch64-static
+      - name: Build, test under QEMU and validate
+        run: scripts/build-linux64.sh arm64
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: cloudredirect-linux-arm64
+          path: |
+            build-arm64/cloud_redirect.so
+            build-arm64/cloud_redirect_cli
+          if-no-files-found: error
