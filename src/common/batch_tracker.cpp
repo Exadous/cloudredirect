@@ -88,6 +88,25 @@ void BatchTracker_RecordFilePlatforms(uint32_t accountId, uint32_t appId,
     it->second.filePlatforms[filename] = platformsToSync;
 }
 
+void BatchTracker_RecordFileTimestamp(uint32_t accountId, uint32_t appId,
+                                      const std::string& filename, uint64_t timestamp) {
+    uint64_t key = MakeAppAccountKey(accountId, appId);
+    std::lock_guard<std::mutex> lock(g_uploadBatchMutex);
+    auto it = g_activeUploadBatches.find(key);
+    if (it == g_activeUploadBatches.end()) return;
+    it->second.fileTimestamps[filename] = timestamp;
+}
+
+uint64_t BatchTracker_FileTimestamp(uint32_t accountId, uint32_t appId,
+                                    const std::string& filename) {
+    uint64_t key = MakeAppAccountKey(accountId, appId);
+    std::lock_guard<std::mutex> lock(g_uploadBatchMutex);
+    auto it = g_activeUploadBatches.find(key);
+    if (it == g_activeUploadBatches.end()) return 0;
+    auto ts = it->second.fileTimestamps.find(filename);
+    return ts == it->second.fileTimestamps.end() ? 0 : ts->second;
+}
+
 void BatchTracker_Clear(uint32_t accountId, uint32_t appId,
                         uint64_t batchId) {
     uint64_t key = MakeAppAccountKey(accountId, appId);

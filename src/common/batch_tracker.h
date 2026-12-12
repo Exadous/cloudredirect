@@ -28,6 +28,7 @@ struct UploadBatchState {
     std::unordered_set<std::string> uploads;
     std::unordered_set<std::string> deletes;
     std::unordered_map<std::string, uint32_t> filePlatforms; // filename -> platforms_to_sync
+    std::unordered_map<std::string, uint64_t> fileTimestamps; // filename -> time_stamp from BeginFileUpload
     std::unordered_map<std::string, UploadFileMeta> uploadMeta; // filename -> uploaded sha/size/ts
 };
 
@@ -54,6 +55,15 @@ void BatchTracker_RecordDelete(uint32_t accountId, uint32_t appId,
 // Record platforms_to_sync for a file in the active batch.  No-op if no active batch.
 void BatchTracker_RecordFilePlatforms(uint32_t accountId, uint32_t appId,
                                       const std::string& filename, uint32_t platformsToSync);
+
+// Record the time_stamp Steam sent for a file in the active batch. Steam keeps
+// this value as the file's remote time.  No-op if no active batch.
+void BatchTracker_RecordFileTimestamp(uint32_t accountId, uint32_t appId,
+                                      const std::string& filename, uint64_t timestamp);
+
+// Return the time_stamp Steam sent for a file in the active batch, or 0 if none.
+uint64_t BatchTracker_FileTimestamp(uint32_t accountId, uint32_t appId,
+                                    const std::string& filename);
 
 // Return the active batch state (caller owns the copy).
 UploadBatchState BatchTracker_Get(uint32_t accountId, uint32_t appId,
