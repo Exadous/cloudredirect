@@ -9,7 +9,8 @@
 // Commands:
 // Subcommands: auth-status, authenticate, list-remote-apps, delete-remote-app, list-blobs, delete-blobs
 //
-// All output is JSON to stdout. Exit code 0 = success, 1 = error.
+// All output is JSON to stdout, except for the interactive "setup" (Linux only).
+// Exit code 0 = success, 1 = error.
 
 #include <string>
 #include <vector>

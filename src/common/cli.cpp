@@ -34,6 +34,7 @@
 #include <unistd.h>
 #include <pwd.h>
 #include "xdg.h"
+#include "cli_setup.h"
 #endif
 
 namespace CloudRedirectCli {
@@ -1296,6 +1297,9 @@ bool IsCliMode(int argc, char** argv) {
 static void PrintUsage() {
     fprintf(stderr, "Usage: cloud_redirect --cli <command> [args...]\n");
     fprintf(stderr, "\nCommands:\n");
+#ifndef _WIN32
+    fprintf(stderr, "  setup [provider]                          Choose a cloud provider and sign in\n");
+#endif
     fprintf(stderr, "  auth-status <provider>                    Check authentication status\n");
     fprintf(stderr, "  list-remote-apps <provider> <account_id>  List apps in cloud (full scan)\n");
     fprintf(stderr, "  list-remote-app-ids <provider> <account_id>  List app IDs in cloud (fast)\n");
@@ -1324,7 +1328,12 @@ int RunCli(int argc, char** argv) {
     
     const char* command = argv[2];
     std::string result;
-    
+
+#ifndef _WIN32
+    if (strcmp(command, "setup") == 0)
+        return CliSetup::Run(argc >= 4 ? argv[3] : "");
+#endif
+
     if (strcmp(command, "auth-status") == 0) {
         if (argc < 4) {
             fprintf(stderr, "Error: auth-status requires <provider>\n");

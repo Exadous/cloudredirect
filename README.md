@@ -157,7 +157,7 @@ Afterwards the Flatpak app's Setup page says "The bundled build differs from the
 
 For devices running Valve's native arm64 Steam client (`steamrtarm64`) with SLSsteam, such as ARM handhelds. Use `cloud_redirect-arm64.so` and `cloud_redirect_cli-arm64` from the [release](https://github.com/exadous/cloudredirect/releases); the x86-64 files can't load in this client.
 
-There is no CloudRedirect app for arm64, so set CloudRedirect up on a Linux PC first and copy its `~/.config/CloudRedirect/` folder (`config.json` and the provider's credentials) to the same place on the device. Credentials from Windows are encrypted for that PC and can't be copied. With the local folder provider, change `sync_path` in `config.json` to a folder on the device.
+There is no CloudRedirect app for arm64. The command-line tool sets up the cloud provider instead, and works over SSH.
 
 1. Close Steam.
 2. Download `cloud_redirect-arm64.so`, `cloud_redirect_cli-arm64` and their `.sha256` files, and check them as above.
@@ -170,16 +170,32 @@ There is no CloudRedirect app for arm64, so set CloudRedirect up on a Linux PC f
    install -m755 ~/Downloads/cloud_redirect_cli-arm64 cloud_redirect_cli
    ```
 
-4. Load the library in the environment that starts the Steam client, next to SLSsteam's `LD_AUDIT` line (for example the Steam client env file your distribution uses):
+4. Choose a cloud provider and sign in (see [Setup from a terminal](#setup-from-a-terminal-linux)):
+
+   ```bash
+   ./cloud_redirect_cli setup
+   ```
+
+5. Load the library in the environment that starts the Steam client, next to SLSsteam's `LD_AUDIT` line (for example the Steam client env file your distribution uses):
 
    ```
    LD_PRELOAD=/home/<user>/.local/share/CloudRedirect/cloud_redirect.so
    ```
 
-5. In SLSsteam's `config.yaml`, set `DisableCloud: no`.
-6. Start Steam. `~/.config/CloudRedirect/cloud_redirect.log` should say `CloudRedirect initialized successfully`.
+6. In SLSsteam's `config.yaml`, set `DisableCloud: no`.
+7. Start Steam. `~/.config/CloudRedirect/cloud_redirect.log` should say `CloudRedirect initialized successfully`.
 
 To undo, remove the `LD_PRELOAD` line and set `DisableCloud` back.
+
+### Setup from a terminal (Linux)
+
+`cloud_redirect_cli setup` asks which provider to use, tests it and saves the settings in `~/.config/CloudRedirect/`. It needs no desktop, so it works over SSH. `cloud_redirect.so` has to be in the same folder under that exact name.
+
+- **R2 and S3-compatible storage:** have the bucket name, access key ID and secret access key ready. For R2, also the account ID.
+- **Folder:** a folder on the device or a mounted network share.
+- **OneDrive and Google Drive:** setup prints a sign-in link. Open it in a browser on any device. If that isn't the device you are setting up, the browser ends on a page that doesn't load: copy its address and paste it into the terminal.
+
+Restart Steam afterwards. Run setup again to change the provider.
 
 ## Building from source (Windows)
 

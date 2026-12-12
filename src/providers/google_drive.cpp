@@ -26,6 +26,18 @@ static constexpr const char* CLIENT_ID =
     "1072944905499-vm2v2i5dvn0a0d2o4ca36i1vge8cvbn0.apps.googleusercontent.com";
 static constexpr const char* CLIENT_SECRET = "v6V3fKV_zWU7iw1DrpO1rknX";
 
+const char* GoogleDriveProvider::OAuthClientId() { return CLIENT_ID; }
+
+std::string GoogleDriveProvider::BuildAuthCodeBody(const std::string& code, const std::string& redirectUri,
+                                  const std::string& codeVerifier) {
+    return "client_id=" + UrlEncode(CLIENT_ID) +
+        "&client_secret=" + UrlEncode(CLIENT_SECRET) +
+        "&code=" + UrlEncode(code) +
+        "&redirect_uri=" + UrlEncode(redirectUri) +
+        "&code_verifier=" + UrlEncode(codeVerifier) +
+        "&grant_type=authorization_code";
+}
+
 std::string GoogleDriveProvider::BuildRefreshBody(const std::string& refreshToken) const {
     return "client_id=" + UrlEncode(CLIENT_ID) +
         "&client_secret=" + UrlEncode(CLIENT_SECRET) +
