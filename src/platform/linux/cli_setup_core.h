@@ -145,4 +145,39 @@ inline bool UpdateConfig(const std::string& existing, const std::string& provide
     return true;
 }
 
+struct StatsOptions {
+    bool playtime = false;
+    bool achievements = false;
+};
+
+// What the library would do with this config: both are off unless turned on,
+// and stats_sync_enabled=false overrides them.
+inline StatsOptions ReadStatsOptions(const std::string& configJson) {
+    StatsOptions options;
+    const Json::Value root = Json::Parse(configJson);
+    if (root["stats_sync_enabled"].type == Json::Type::Bool && !root["stats_sync_enabled"].boolean())
+        return options;
+    options.playtime = root["sync_playtime"].boolean();
+    options.achievements = root["sync_achievements"].boolean();
+    return options;
+}
+
+inline bool UpdateStatsOptions(const std::string& existing, const StatsOptions& options,
+                               std::string& outJson) {
+    Json::Value root = Json::Parse(existing);
+    if (root.type != Json::Type::Object) return false;
+    auto set = [&](const char* key, bool value) {
+        Json::Value v;
+        v.type = Json::Type::Bool;
+        v.boolVal = value;
+        root.objVal[key] = v;
+    };
+    // Only lift the master switch; the app treats it as on by default.
+    if (options.playtime || options.achievements) set("stats_sync_enabled", true);
+    set("sync_playtime", options.playtime);
+    set("sync_achievements", options.achievements);
+    outJson = Json::Stringify(root) + "\n";
+    return true;
+}
+
 } // namespace CliSetup

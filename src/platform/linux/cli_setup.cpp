@@ -117,16 +117,22 @@ static bool AskSecret(const std::string& prompt, std::string& out) {
     }
 }
 
-static bool Confirm(const std::string& question) {
-    std::string answer;
-    printf("%s [y/N]: ", question.c_str());
-    fflush(stdout);
-    if (!ReadLine(answer)) {
-        printf("\n");
-        return false;
+// Enter (or no more input) picks the default.
+static bool Confirm(const std::string& question, bool defaultYes = false) {
+    for (;;) {
+        std::string answer;
+        printf("%s [%s]: ", question.c_str(), defaultYes ? "Y/n" : "y/N");
+        fflush(stdout);
+        if (!ReadLine(answer)) {
+            printf("\n");
+            return defaultYes;
+        }
+        answer = Trim(answer);
+        if (answer.empty()) return defaultYes;
+        if (answer == "y" || answer == "Y" || answer == "yes") return true;
+        if (answer == "n" || answer == "N" || answer == "no") return false;
+        printf("Answer y or n.\n");
     }
-    answer = Trim(answer);
-    return answer == "y" || answer == "Y" || answer == "yes";
 }
 
 // ── Files ───────────────────────────────────────────────────────────────
@@ -535,6 +541,25 @@ static bool SetupGoogleDrive() {
         53692, "http://localhost:53692/callback", &GoogleDriveProvider::BuildAuthCodeBody});
 }
 
+// ── Playtime and achievements ───────────────────────────────────────────
+
+static bool SetupStats() {
+    const std::string configPath = ConfigDir() + "config.json";
+    const std::string config = ReadFile(configPath);
+    const StatsOptions current = ReadStatsOptions(config);
+
+    printf("\nCloudRedirect can also sync these between your devices:\n");
+    StatsOptions wanted;
+    wanted.playtime = Confirm("Sync playtime?", current.playtime);
+    wanted.achievements = Confirm("Sync achievements?", current.achievements);
+
+    std::string updated;
+    if (UpdateStatsOptions(config, wanted, updated) && WriteFileAtomic(configPath, updated, 0644))
+        return true;
+    printf("Cannot save the playtime and achievement settings in %s.\n", configPath.c_str());
+    return false;
+}
+
 // ── Entry point ─────────────────────────────────────────────────────────
 
 struct ProviderChoice {
@@ -553,6 +578,17 @@ static const ProviderChoice kProviders[] = {
 static constexpr size_t kProviderCount = sizeof(kProviders) / sizeof(kProviders[0]);
 
 int Run(const std::string& provider) {
+    // Change only these options, without entering the provider's keys again.
+    if (provider == "stats") {
+        if (Json::Parse(ReadFile(ConfigDir() + "config.json"))["provider"].str().empty()) {
+            printf("No cloud provider is set up yet. Run \"cloud_redirect_cli setup\" first.\n");
+            return 1;
+        }
+        if (!SetupStats()) return 1;
+        printf("\nDone. Restart Steam to apply it.\n");
+        return 0;
+    }
+
     const ProviderChoice* choice = nullptr;
     if (provider.empty()) {
         printf("Where should CloudRedirect keep your saves?\n\n");
@@ -571,7 +607,7 @@ int Run(const std::string& provider) {
         for (const auto& candidate : kProviders)
             if (provider == candidate.id) choice = &candidate;
         if (!choice) {
-            fprintf(stderr, "Unknown provider: %s (use onedrive, r2, s3, folder or gdrive)\n",
+            fprintf(stderr, "Unknown provider: %s (use onedrive, r2, s3, folder, gdrive or stats)\n",
                     provider.c_str());
             return 1;
         }
@@ -596,8 +632,9 @@ int Run(const std::string& provider) {
         printf("Nothing was changed.\n");
         return 1;
     }
+    const bool statsSaved = SetupStats();
     printf("\nDone. CloudRedirect now uses %s. Restart Steam to apply it.\n", choice->label);
-    return 0;
+    return statsSaved ? 0 : 1;
 }
 
 } // namespace CliSetup

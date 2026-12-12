@@ -195,7 +195,9 @@ To undo, remove the `LD_PRELOAD` line and set `DisableCloud` back.
 - **Folder:** a folder on the device or a mounted network share.
 - **OneDrive and Google Drive:** setup prints a sign-in link. Open it in a browser on any device. If that isn't the device you are setting up, the browser ends on a page that doesn't load: copy its address and paste it into the terminal.
 
-Restart Steam afterwards. Run setup again to change the provider.
+It then asks whether to sync playtime and achievements too. Both are off unless you turn them on.
+
+Restart Steam afterwards. Run setup again to change the provider, or `cloud_redirect_cli setup stats` to change only the playtime and achievement options.
 
 ## Building from source (Windows)
 

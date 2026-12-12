@@ -69,6 +69,24 @@ static void TestConfig() {
     assert(!UpdateConfig("not json", "r2", "", out));
 }
 
+static void TestStats() {
+    auto on = [](const std::string& json) {
+        StatsOptions o = ReadStatsOptions(json);
+        return (o.playtime ? 1 : 0) + (o.achievements ? 2 : 0);
+    };
+    // The same result the library reaches.
+    assert(on("{}") == 0);
+    assert(on(R"({"sync_playtime":true})") == 1);
+    assert(on(R"({"stats_sync_enabled":true,"sync_playtime":true,"sync_achievements":true})") == 3);
+    assert(on(R"({"stats_sync_enabled":false,"sync_playtime":true,"sync_achievements":true})") == 0);
+
+    std::string out;
+    assert(UpdateStatsOptions(R"({"provider":"r2","stats_sync_enabled":false})", {true, false}, out));
+    assert(on(out) == 1 && Json::Parse(out)["provider"].str() == "r2");
+    assert(UpdateStatsOptions(out, {false, false}, out) && on(out) == 0);
+    assert(!UpdateStatsOptions("damaged", {true, true}, out));
+}
+
 static int RunSetup(const std::string& cli, const std::string& arguments, const std::string& input) {
     FILE* pipe = popen(("'" + cli + "' setup " + arguments + " > /dev/null 2>&1").c_str(), "w");
     assert(pipe);
@@ -88,10 +106,20 @@ static void TestFolderRun(const std::string& cli) {
     const std::string saves = std::string(root) + "/my saves";
     setenv("XDG_CONFIG_HOME", root, 1);
 
-    assert(RunSetup(cli, "", "9\n4\nrelative\n" + saves + "\n") == 0);
+    assert(RunSetup(cli, "stats", "y\ny\n") != 0 && !fs::exists(config));  // no provider yet
+    assert(RunSetup(cli, "", "9\n4\nrelative\n" + saves + "\nmaybe\ny\nn\n") == 0);
     Json::Value written = Json::Parse(ReadAll(config));
     assert(written["provider"].str() == "folder" && written["sync_path"].str() == saves);
     assert(fs::is_directory(saves) && fs::is_empty(saves));  // test file removed
+    assert(written["sync_playtime"].boolean() && !written["sync_achievements"].boolean());
+
+    // Enter keeps the current answers.
+    assert(RunSetup(cli, "folder", saves + "\n\n\n") == 0);
+    assert(Json::DeepEqual(Json::Parse(ReadAll(config)), written));
+    assert(RunSetup(cli, "stats", "n\ny\n") == 0);
+    const Json::Value changed = Json::Parse(ReadAll(config));
+    assert(!changed["sync_playtime"].boolean() && changed["sync_achievements"].boolean());
+    assert(changed["provider"].str() == "folder" && changed["sync_path"].str() == saves);
 
     // Cancelling, an unknown provider and a damaged config all leave the file alone.
     const std::string before = ReadAll(config);
@@ -109,6 +137,7 @@ int main(int argc, char** argv) {
     TestOAuthRequest();
     TestR2Account();
     TestConfig();
+    TestStats();
     assert(argc == 2);
     TestFolderRun(argv[1]);
     puts("cli setup tests passed");

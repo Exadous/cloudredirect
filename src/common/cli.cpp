@@ -1299,6 +1299,7 @@ static void PrintUsage() {
     fprintf(stderr, "\nCommands:\n");
 #ifndef _WIN32
     fprintf(stderr, "  setup [provider]                          Choose a cloud provider and sign in\n");
+    fprintf(stderr, "  setup stats                               Turn playtime and achievement sync on or off\n");
 #endif
     fprintf(stderr, "  auth-status <provider>                    Check authentication status\n");
     fprintf(stderr, "  list-remote-apps <provider> <account_id>  List apps in cloud (full scan)\n");
