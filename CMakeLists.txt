@@ -639,6 +639,19 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SIZEOF_VOID_P EQUAL 8
         "LD_PRELOAD=$<TARGET_FILE_NAME:cloud_redirect>"
         $<TARGET_FILE:linux_preload_lifecycle_tests> $<TARGET_FILE_NAME:cloud_redirect>)
     set_tests_properties(linux_preload_lifecycle_tests PROPERTIES TIMEOUT 4)
+
+    # Runs the library's own request handlers against a folder provider, so it
+    # links the library's objects instead of naming every source again.
+    add_executable(linux_upload_timestamp_tests tests/linux_upload_timestamp_tests.cpp
+        $<TARGET_OBJECTS:cloud_redirect>)
+    target_include_directories(linux_upload_timestamp_tests PRIVATE
+        $<TARGET_PROPERTY:cloud_redirect,INCLUDE_DIRECTORIES>)
+    target_compile_definitions(linux_upload_timestamp_tests PRIVATE
+        $<TARGET_PROPERTY:cloud_redirect,COMPILE_DEFINITIONS>)
+    target_link_libraries(linux_upload_timestamp_tests PRIVATE
+        $<TARGET_PROPERTY:cloud_redirect,LINK_LIBRARIES>)
+    add_test(NAME linux_upload_timestamp_tests COMMAND linux_upload_timestamp_tests)
+    set_tests_properties(linux_upload_timestamp_tests PROPERTIES TIMEOUT 60)
 endif()
 
 # Hook lifecycle and AutoCloud library selection run in both client architectures.

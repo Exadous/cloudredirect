@@ -1525,9 +1525,11 @@ RpcResult HandleBeginFileUpload(uint32_t appId, const std::vector<PB::Field>& re
 
     TryCaptureRootToken(accountId, appId, rootToken);
     BatchTracker_RecordFilePlatforms(accountId, appId, cleanName, platformsToSync);
+    BatchTracker_RecordFileTimestamp(accountId, appId, cleanName, timestamp);
 
-    LOG("[NS-UP] BeginFileUpload app=%u file=%s (clean=%s) size=%llu rawSize=%llu platforms=0x%08X -> %s%s",
-        appId, filename.c_str(), cleanName.c_str(), fileSize, rawFileSize, platformsToSync, urlHost.c_str(), urlPath.c_str());
+    LOG("[NS-UP] BeginFileUpload app=%u file=%s (clean=%s) size=%llu rawSize=%llu ts=%llu platforms=0x%08X -> %s%s",
+        appId, filename.c_str(), cleanName.c_str(), fileSize, rawFileSize,
+        (unsigned long long)timestamp, platformsToSync, urlHost.c_str(), urlPath.c_str());
 
     uint64_t blockLen = fileSize > 0 ? fileSize : rawFileSize;
 
@@ -1638,10 +1640,16 @@ RpcResult HandleCommitFileUpload(uint32_t appId, const std::vector<PB::Field>& r
                 FileUtil::SHA1(blobData.data(), blobData.size());
             uint64_t uploadedSize = blobData.size();
 
-            // Record mtime so peer's localtime matches our remotetime. When the file
-            // isn't in our mirror, round the wall clock instead of flooring.
-            uint64_t uploadedTs = 0;
-            if (auto e = LocalStorage::GetFileEntry(accountId, appId, cleanName)) {
+            // Record the time_stamp Steam sent: Steam keeps it as the file's remote
+            // time, and a later change list with another value makes it report a
+            // conflict once the file changes again. Our mirror's mtime is when the
+            // PUT arrived, so it is only a fallback. When the file isn't in our
+            // mirror either, round the wall clock instead of flooring.
+            const uint64_t sentTs = BatchTracker_FileTimestamp(accountId, appId, cleanName);
+            uint64_t uploadedTs = sentTs;
+            if (sentTs != 0) {
+                // Sent by Steam.
+            } else if (auto e = LocalStorage::GetFileEntry(accountId, appId, cleanName)) {
                 uploadedTs = e->timestamp;
             } else {
                 struct timespec ts_now;
@@ -1675,6 +1683,10 @@ RpcResult HandleCommitFileUpload(uint32_t appId, const std::vector<PB::Field>& r
             }
 
             if (committed) {
+                // Change lists built from the mirror (cloud unreachable) use its
+                // mtime, so it has to carry the same value.
+                if (sentTs != 0)
+                    LocalStorage::SetFileTimestamp(accountId, appId, cleanName, sentTs);
                 if (RecordFileToken(accountId, appId, cleanName, rootToken)) {
                     MarkFileTokensDirty(accountId, appId);
                 }
