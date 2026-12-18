@@ -1,5 +1,6 @@
-// Setup on systems without Headcrab's steam.sh (ArmadaOS): SLSsteam is loaded
-// by the gamescope session file, a ~/.local/bin/steam wrapper and steam.desktop.
+// Setup on ArmadaOS: Steam starts without Headcrab's steam.sh (which may still
+// exist), and SLSsteam is loaded by the gamescope session file, a
+// ~/.local/bin/steam wrapper and steam.desktop. All of them get the library.
 #include "deployer.h"
 #include "steam_launcher.h"
 #include "utils.h"
@@ -79,6 +80,19 @@ int main(int argc, char **argv)
     CHECK(writeFile(entry, entryText));
     CHECK(SteamLauncher::sessionFiles(home, config, data) == (QStringList{session, wrapper, entry}));
 
+    // Headcrab's steam.sh wrapper, unused on ArmadaOS but present.
+    const QString steamSh = data + "/Steam/steam.sh";
+    const QByteArray steamShText =
+        "#!/usr/bin/env bash\n"
+        "    STEAM_CLIENT=\"$HOME/.steam/steam/client.sh\"\n"
+        "    INJECT_SLS=\"LD_AUDIT=$HOME/.local/share/SLSsteam/SLSsteam.so\"\n"
+        "GameLauncher(){\n"
+        "    echo \"Loaded SLSsteam\" & export $INJECT_SLS &> /dev/null\n"
+        "    source $STEAM_CLIENT \"$@\" &> /dev/null\n"
+        "}\n"
+        "GameLauncher \"$@\"\n";
+    CHECK(writeFile(steamSh, steamShText));
+
     Deployer deployer;
     CHECK(deployer.headcrabInstalled());
     CHECK(deployer.deploy());
@@ -110,6 +124,9 @@ int main(int argc, char **argv)
     entryDone.replace("SLSsteam.so /usr", "SLSsteam.so LD_PRELOAD=" + installed.toUtf8() + " /usr");
     CHECK(readFile(entry) == entryDone);
 
+    // steam.sh is configured as well.
+    CHECK(readFile(steamSh).count("# BEGIN CloudRedirect preload") == 1);
+
     // Nothing changes on update, and a check reports it configured.
     CHECK(deployer.update());
     CHECK(readFile(session) == sessionDone && readFile(wrapper) == wrapperDone && readFile(entry) == entryDone);
@@ -127,6 +144,7 @@ int main(int argc, char **argv)
     // Removal restores every file byte for byte.
     CHECK(deployer.undeploy());
     CHECK(readFile(session) == sessionText && readFile(wrapper) == wrapperText && readFile(entry) == entryText);
+    CHECK(readFile(steamSh) == steamShText);
     CHECK(!QFile::exists(installed));
 
     // Lines added by hand earlier count as configured and are left alone.

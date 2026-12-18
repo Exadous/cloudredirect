@@ -183,12 +183,14 @@ void Deployer::checkPrerequisites()
     }
     if (nativeLaunchers.size() == 1)
         m_launcherPaths.append(singleLauncher);
-    // Without Headcrab's steam.sh (ArmadaOS), SLSsteam is loaded by the game
-    // mode session file, a ~/.local/bin/steam wrapper and the menu entry.
-    if (m_launcherPaths.isEmpty()) {
-        m_launcherPaths = SteamLauncher::sessionFiles(home, xdgConfigHome(), xdgDataHome());
-        if (!m_launcherPaths.isEmpty())
-            m_headcrabInstalled = true;
+    // ArmadaOS starts the arm64 client directly, not through steam.sh (which
+    // Headcrab may still have written): SLSsteam is loaded by the game mode
+    // session file, a ~/.local/bin/steam wrapper and the menu entry. Configure
+    // those too, so whichever start Steam uses loads the library.
+    const QStringList sessionFiles = SteamLauncher::sessionFiles(home, xdgConfigHome(), xdgDataHome());
+    if (!sessionFiles.isEmpty()) {
+        m_launcherPaths += sessionFiles;
+        m_headcrabInstalled = true;
     }
     const auto launcher = SteamLauncher::inspect(m_launcherPaths, m_soDeployPath);
     m_launcherConfigured = launcher == SteamLauncher::State::Configured;
