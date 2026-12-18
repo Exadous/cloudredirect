@@ -79,12 +79,43 @@ inline uintptr_t Rel32(uintptr_t instruction, size_t displacement, size_t length
     return instruction + length + static_cast<intptr_t>(disp);
 }
 
+// Target of the first `mov rax, [rip+disp32]` in [fn, fn + window), or 0.
+inline uintptr_t FirstRipLoad(const std::vector<Range>& ranges, uintptr_t fn, size_t window) {
+    if (!Contains(ranges, fn, window + 7, true))
+        return 0;
+    const auto* code = reinterpret_cast<const uint8_t*>(fn);
+    for (size_t off = 0; off < window; ++off) {
+        if (code[off] == 0x48 && code[off + 1] == 0x8b && code[off + 2] == 0x05)
+            return Rel32(fn + off, 3, 7);
+    }
+    return 0;
+}
+
+inline bool HasBytes(const std::vector<Range>& ranges, uintptr_t fn, size_t window,
+                     const uint8_t* needle, size_t len) {
+    if (!Contains(ranges, fn, window + len, true))
+        return false;
+    const auto* code = reinterpret_cast<const uint8_t*>(fn);
+    for (size_t off = 0; off < window; ++off) {
+        if (std::memcmp(code + off, needle, len) == 0)
+            return true;
+    }
+    return false;
+}
+
 inline bool Resolve(const std::vector<Range>& ranges, Addresses& out) {
     Addresses addrs;
     // ReadConfigU64's tree walk fixes root/nodes/stride to +0x28/+0x40/32.
+    // FindKey(kv, name, create, ...): before Steam 1797451042 ...
     addrs.findKey = Unique(ranges, {0x41, 0x57, 0x49, 0x89, 0xf7, 0x41, 0x56, 0x49, 0x89, 0xf6,
                                     0x41, 0x55, 0x41, 0x54, 0x41, 0x89, 0xd4, 0x55, 0x53, 0x48,
                                     0x89, 0xfb, 0x48, 0x81, 0xec, 0x48, 0x04, 0,    0});
+    // ... and from it on, with the create flag spilled to the stack.
+    if (!addrs.findKey)
+        addrs.findKey = Unique(ranges, {0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x49, 0x89, 0xcd, 0x41,
+                                        0x54, 0x55, 0x48, 0x89, 0xf5, 0x53, 0x48, 0x81, 0xec, -1,
+                                        -1,   0,    0,    0x48, 0x89, 0x7c, 0x24, 0x08, 0x88, 0x54,
+                                        0x24, -1});
     addrs.setU64 = Unique(ranges,
                           {0x48, 0x85, 0xff, 0x74, 0x2b, 0x55, 0x48, 0x89, 0xf5, 0x53, 0x48, 0x89, 0xfb,
                            0x48, 0x83, 0xec, 0x08, 0xe8, -1,   -1,   -1,   -1,   0x0f, 0xb6, 0x43, 0x13,
@@ -126,17 +157,24 @@ inline bool Resolve(const std::vector<Range>& ranges, Addresses& out) {
         std::memcmp(reinterpret_cast<void*>(quotaName), "quota", 6) != 0)
         return false;
 
-    // Scan ReadConfigU64 for its direct calls to GetSection and the read-only
-    // FindKey wrapper (which tail-jumps into the 4-argument FindKey above).
+    // Scan ReadConfigU64 for its direct calls to GetSection and its read-only
+    // key lookup. Before Steam 1797451042 that lookup is a wrapper tail-jumping
+    // into the 4-argument FindKey above. From it on, it is a separate 2-argument
+    // find (often behind a one-jump thunk); tie that to FindKey through the
+    // VProf counter both load first, and the '/' path split both perform.
     constexpr size_t kCallWindowStart = 0x40;
     constexpr size_t kCallWindowEnd = 0xB0;
+    constexpr size_t kPrologueWindow = 0x40;
+    constexpr size_t kSplitWindow = 0x80;
     if (!Contains(ranges, addrs.readConfig, kCallWindowEnd + 5, true))
         return false;
 
     const uint8_t sectionPrefix[] = {0x83, 0xfe, 0x07, 0x7f, 0x2b, 0x83, 0xfe, 0x01};
     const uint8_t wrapperPrefix[] = {0x31, 0xc9, 0x31, 0xd2, 0xe9};
+    const uint8_t splitOnSlash[] = {0xbe, 0x2f, 0x00, 0x00, 0x00};  // mov esi, '/'
+    const uintptr_t findKeyCounter = FirstRipLoad(ranges, addrs.findKey, kPrologueWindow);
     uintptr_t foundSection = 0;
-    bool foundWrapper = false;
+    bool foundLookup = false;
     const auto* code = reinterpret_cast<const uint8_t*>(addrs.readConfig);
     for (size_t off = kCallWindowStart; off < kCallWindowEnd; ++off) {
         if (code[off] != 0xe8)
@@ -145,13 +183,24 @@ inline bool Resolve(const std::vector<Range>& ranges, Addresses& out) {
         if (!foundSection && Contains(ranges, target, 30, true) &&
             std::memcmp(reinterpret_cast<void*>(target), sectionPrefix, sizeof(sectionPrefix)) == 0) {
             foundSection = target;
-        } else if (!foundWrapper && Contains(ranges, target, 9, true) &&
-                   std::memcmp(reinterpret_cast<void*>(target), wrapperPrefix, sizeof(wrapperPrefix)) == 0 &&
-                   Rel32(target + 4, 1, 5) == addrs.findKey) {
-            foundWrapper = true;
+            continue;
         }
+        if (foundLookup || !Contains(ranges, target, 9, true))
+            continue;
+        if (std::memcmp(reinterpret_cast<void*>(target), wrapperPrefix, sizeof(wrapperPrefix)) == 0) {
+            foundLookup = Rel32(target + 4, 1, 5) == addrs.findKey;
+            continue;
+        }
+        uintptr_t lookup = target;
+        if (*reinterpret_cast<const uint8_t*>(lookup) == 0xe9)
+            lookup = Rel32(lookup, 1, 5);
+        foundLookup = lookup != addrs.findKey && findKeyCounter != 0 &&
+                      FirstRipLoad(ranges, lookup, kPrologueWindow) == findKeyCounter &&
+                      HasBytes(ranges, lookup, kSplitWindow, splitOnSlash, sizeof(splitOnSlash)) &&
+                      HasBytes(ranges, addrs.findKey, kSplitWindow + 0x20, splitOnSlash,
+                               sizeof(splitOnSlash));
     }
-    if (!foundSection || !foundWrapper)
+    if (!foundSection || !foundLookup)
         return false;
 
     addrs.getSection = foundSection;
