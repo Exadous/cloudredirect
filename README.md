@@ -25,7 +25,7 @@ Where your saves can go:
 | System | Steam client | Files |
 |---|---|---|
 | Windows | 64-bit Steam | `CloudRedirect.exe` |
-| Linux x86-64 | 64-bit Steam | `cloud_redirect.so`, `cloud_redirect_cli` |
+| Linux x86-64 | 64-bit Steam | `CloudRedirect-x86_64.flatpak` (app), or `cloud_redirect.so`, `cloud_redirect_cli` |
 | Linux ARM64 (handhelds) | Native arm64 Steam | `cloud_redirect-arm64.so`, `cloud_redirect_cli-arm64` |
 
 Tested with Steam client 1797451042. A Steam update can break CloudRedirect until a fix is released here.
@@ -41,9 +41,24 @@ Tested with Steam client 1797451042. A Steam update can break CloudRedirect unti
 
 The app and the DLL update themselves from this fork.
 
-### Linux
+### Linux app (x86-64)
 
-Linux updates aren't automatic: repeat steps 2 and 3 for each new release.
+1. Download `CloudRedirect-x86_64.flatpak` from [Releases](https://github.com/exadous/cloudredirect/releases) and install it:
+
+   ```bash
+   flatpak install --user CloudRedirect-x86_64.flatpak
+   ```
+
+2. Open CloudRedirect. If you only just installed Flatpak, log out and back in first, or it won't show in the app menu.
+3. In Setup, install the bundled library.
+4. In the Cloud Provider tab, choose where to keep your saves and sign in.
+5. Start Steam.
+
+To update, install the new `.flatpak` the same way, then install the bundled library again in Setup.
+
+### Linux without the app, and ARM64
+
+Updates aren't automatic: repeat steps 2 and 3 for each new release.
 
 1. Close Steam.
 2. Download the files for your system from [Releases](https://github.com/exadous/cloudredirect/releases): `cloud_redirect.so` and `cloud_redirect_cli` for x86-64, or the `-arm64` versions for ARM.

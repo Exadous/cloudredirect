@@ -31,14 +31,17 @@ build-steamrt64/linux_kv64_resolver_tests /path/to/steamclient.so
 build-steamrt64/linux_a64_resolver_tests /path/to/arm64/steamclient.so
 ```
 
-## Flatpak app
+## Flatpak app (x86-64)
+
+CI builds `CloudRedirect-x86_64.flatpak` on every push. By hand, after the x86-64 build:
 
 ```sh
 scripts/stage-flatpak.sh
-flatpak-builder --force-clean flatpak/build-dir flatpak/org.cloudredirect.CloudRedirect.yml
+flatpak-builder --user --force-clean --repo=repo flatpak/build-dir flatpak/org.cloudredirect.CloudRedirect.yml
+flatpak build-bundle repo CloudRedirect-x86_64.flatpak org.cloudredirect.CloudRedirect
 ```
 
-Needs the KDE 6.10 SDK.
+Needs `flatpak-builder` and the KDE 6.10 SDK (`flatpak install --user flathub org.kde.Sdk//6.10 org.kde.Platform//6.10`). Build on a native Linux filesystem, not a Windows or network mount.
 
 ## Old 32-bit Steam
 
