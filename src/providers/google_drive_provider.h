@@ -14,6 +14,11 @@ class GoogleDriveProvider : public CloudProviderBase {
 public:
     const char* Name() const override { return "Google Drive"; }
 
+    // Sign-in from the CLI. The client has to match the one that refreshes tokens.
+    static const char* OAuthClientId();
+    static std::string BuildAuthCodeBody(const std::string& code, const std::string& redirectUri,
+                                         const std::string& codeVerifier);
+
     bool Upload(const std::string& path, const uint8_t* data, size_t len) override;
     bool UploadBatch(const std::vector<UploadItem>& items) override;
     bool Download(const std::string& path, std::vector<uint8_t>& outData) override;

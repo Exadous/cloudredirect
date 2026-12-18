@@ -40,12 +40,25 @@ void OneDriveProvider::InvalidateItemId(const std::string& itemPath) {
     m_itemIdCache.erase(itemPath);
 }
 
+const char* OneDriveProvider::OAuthClientId() { return CLIENT_ID; }
+
+std::string OneDriveProvider::BuildAuthCodeBody(const std::string& code, const std::string& redirectUri,
+                                  const std::string& codeVerifier) {
+    return "client_id=" + UrlEncode(CLIENT_ID) +
+        "&client_secret=" + UrlEncode(CLIENT_SECRET) +
+        "&code=" + UrlEncode(code) +
+        "&redirect_uri=" + UrlEncode(redirectUri) +
+        "&code_verifier=" + UrlEncode(codeVerifier) +
+        "&grant_type=authorization_code" +
+        "&scope=" + UrlEncode(kOAuthScope);
+}
+
 std::string OneDriveProvider::BuildRefreshBody(const std::string& refreshToken) const {
     return "client_id=" + UrlEncode(CLIENT_ID) +
         "&client_secret=" + UrlEncode(CLIENT_SECRET) +
         "&refresh_token=" + UrlEncode(refreshToken) +
         "&grant_type=refresh_token" +
-        "&scope=" + UrlEncode("Files.ReadWrite offline_access");
+        "&scope=" + UrlEncode(kOAuthScope);
 }
 
 bool OneDriveProvider::IsRateLimited(int status, const std::string& /*body*/) const {

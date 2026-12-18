@@ -166,6 +166,7 @@ else()
         src/platform/linux/http_util.cpp
         src/platform/linux/platform_linux.cpp
         src/platform/linux/file_util.cpp
+        src/platform/linux/cli_setup.cpp
     )
 endif()
 
@@ -739,6 +740,13 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND (NOT LINUX_32BIT OR CMAKE_SIZEOF_VOID_
     target_compile_options(linux_appinfo_shard_tests PRIVATE -ffunction-sections -fdata-sections -UNDEBUG)
     target_link_options(linux_appinfo_shard_tests PRIVATE -Wl,--gc-sections)
     add_test(NAME linux_appinfo_shard_tests COMMAND linux_appinfo_shard_tests)
+    add_executable(linux_cli_setup_tests tests/linux_cli_setup_tests.cpp
+        src/common/json.cpp src/common/sha256_hmac.cpp src/platform/linux/http_util.cpp)
+    target_include_directories(linux_cli_setup_tests PRIVATE src/common src/platform/linux)
+    target_compile_options(linux_cli_setup_tests PRIVATE -UNDEBUG)
+    add_test(NAME linux_cli_setup_tests COMMAND ${CMAKE_COMMAND} -E env ${CR_TEST_ENV_CROSS}
+        $<TARGET_FILE:linux_cli_setup_tests> $<TARGET_FILE:cloud_redirect_cli>)
+    set_tests_properties(linux_cli_setup_tests PROPERTIES TIMEOUT 60)
 endif()
 
 # ── UI (Windows only) ───────────────────────────────────────────────────
