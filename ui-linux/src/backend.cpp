@@ -1938,6 +1938,75 @@ bool Backend::saveS3Credentials(const QString &accessKeyId,
     return true;
 }
 
+static const QString kFlatpakAppId = QStringLiteral("org.cloudredirect.CloudRedirect");
+// Where this fork publishes its signed Flatpak repository (GitHub Pages).
+static const QString kUpdateRepoUrl = QStringLiteral("https://exadous.github.io/cloudredirect/repo/");
+static const QString kUpdateRepoFile = QStringLiteral("https://exadous.github.io/cloudredirect/cloudredirect.flatpakrepo");
+static const QString kUpdateRemote = QStringLiteral("cloudredirect-community");
+
+struct FlatpakResult {
+    int exitCode = -1;
+    QString out;
+    QString err;
+};
+
+static FlatpakResult runFlatpakHost(const QStringList &args, int timeoutMs = 15000)
+{
+    QProcess proc;
+    if (QFile::exists("/.flatpak-info")) {
+        proc.start("flatpak-spawn", QStringList{"--host", "flatpak"} + args);
+    } else {
+        proc.start("flatpak", args);
+    }
+    FlatpakResult r;
+    if (!proc.waitForFinished(timeoutMs) || proc.exitStatus() != QProcess::NormalExit) {
+        proc.kill();
+        proc.waitForFinished(1000);
+        r.err = proc.readAllStandardError();
+        return r;
+    }
+    r.exitCode = proc.exitCode();
+    r.out = proc.readAllStandardOutput();
+    r.err = proc.readAllStandardError();
+    return r;
+}
+
+static QString sameUrl(QString url)
+{
+    while (url.endsWith('/'))
+        url.chop(1);
+    return url;
+}
+
+// The remote this app was installed from. Flatpak updates come only from it.
+static QString flatpakOriginRemote()
+{
+    FlatpakResult r = runFlatpakHost({"info", "--user", "--show-origin", kFlatpakAppId});
+    return r.exitCode == 0 ? r.out.trimmed() : QString();
+}
+
+struct FlatpakRemote {
+    QString url;
+    bool verified = false;  // signatures checked (no "no-gpg-verify")
+};
+
+static FlatpakRemote flatpakRemote(const QString &remote)
+{
+    FlatpakRemote info;
+    if (remote.isEmpty())
+        return info;
+    FlatpakResult r = runFlatpakHost({"remote-list", "--user", "--show-disabled", "--columns=name,url,options"});
+    for (const QString &line : r.out.split('\n')) {
+        const QStringList cols = line.split(QRegularExpression("\\s+"), Qt::SkipEmptyParts);
+        if (cols.size() >= 2 && cols[0] == remote && cols[1].contains("://")) {
+            info.url = cols[1];
+            info.verified = !line.contains("no-gpg-verify");
+            break;
+        }
+    }
+    return info;
+}
+
 bool Backend::shouldOfferAutoUpdates() const
 {
     // Only relevant inside a Flatpak
@@ -1947,57 +2016,63 @@ bool Backend::shouldOfferAutoUpdates() const
     if (!flatpakRepoDescriptorHasGpgKey())
         return false;
 
-    // Check if user already dismissed
+    // Check if user already answered
     QString configPath = crConfigDir() + "/config.json";
     QFile f(configPath);
     if (f.open(QIODevice::ReadOnly)) {
         QJsonDocument doc = QJsonDocument::fromJson(f.readAll());
         f.close();
-        if (doc.isObject() && doc.object().value("auto_update_prompted").toBool())
+        if (doc.isObject() && doc.object().value("update_source_prompted").toBool())
             return false;
     }
 
-    // Check if a repo is already configured for this app
-    QProcess proc;
-    proc.start("flatpak-spawn", {"--host", "flatpak", "remote-list", "--user", "--columns=name,url"});
-    proc.waitForFinished(5000);
-    QString output = proc.readAllStandardOutput();
-    if (output.contains("cloudredirect") || output.contains("CloudRedirect-Unified"))
-        return false;
-
-    return true;
+    // Installed from our repository (or a bundle that points at it) with
+    // signature checks on: updates already work. A bundle reinstalled over an
+    // unsigned one can keep "no-gpg-verify"; offer the switch then too.
+    const FlatpakRemote origin = flatpakRemote(flatpakOriginRemote());
+    return sameUrl(origin.url) != sameUrl(kUpdateRepoUrl) || !origin.verified;
 }
 
 void Backend::enableAutoUpdates()
 {
-    QString repoFile = flatpakRepoDescriptorPath();
-    if (!QFile::exists(repoFile)) {
-        fprintf(stderr, "[Backend] Flatpak repo descriptor missing; not adding update remote\n");
-        dismissAutoUpdatePrompt();
-        return;
-    }
     if (!flatpakRepoDescriptorHasGpgKey()) {
         fprintf(stderr, "[Backend] Flatpak repo descriptor has no GPG key; not adding update remote\n");
         dismissAutoUpdatePrompt();
         return;
     }
+    dismissAutoUpdatePrompt();
 
     // Use the hosted .flatpakrepo URL; the local file is inside the sandbox
     // and inaccessible to the host flatpak process via flatpak-spawn.
-    QString repoUrl = "https://crghofficial.github.io/cloudredirect/cloudredirect.flatpakrepo";
-
-    QProcess proc;
-    proc.start("flatpak-spawn", {"--host", "flatpak", "remote-add", "--user", "--if-not-exists", "cloudredirect", repoUrl});
-    proc.waitForFinished(15000);
-
-    if (proc.exitCode() == 0) {
-        fprintf(stderr, "[Backend] Added cloudredirect Flatpak remote\n");
-    } else {
-        fprintf(stderr, "[Backend] Failed to add remote: %s\n",
-                proc.readAllStandardError().constData());
+    FlatpakResult add = runFlatpakHost({"remote-add", "--user", "--if-not-exists",
+                                        kUpdateRemote, kUpdateRepoFile});
+    if (add.exitCode != 0) {
+        fprintf(stderr, "[Backend] Failed to add update remote: %s\n", qPrintable(add.err));
+        emit flatpakUpdateCompleted(false);
+        return;
     }
 
-    dismissAutoUpdatePrompt();
+    // Updates only come from the remote the app was installed from, so
+    // reinstall from ours once. The running copy keeps working until restart.
+    runFlatpakInBackground({"install", "--user", "--reinstall", "-y", "--noninteractive",
+                            kUpdateRemote, kFlatpakAppId});
+}
+
+// Long Flatpak operations run off the UI thread; the result comes back as
+// flatpakUpdateCompleted on the UI thread.
+void Backend::runFlatpakInBackground(const QStringList &args)
+{
+    QThread *t = QThread::create([this, args]() {
+        FlatpakResult r = runFlatpakHost(args, 600000);
+        if (r.exitCode != 0)
+            fprintf(stderr, "[Backend] flatpak %s failed: %s\n",
+                    qPrintable(args.value(0)), qPrintable(r.err));
+        const bool ok = r.exitCode == 0;
+        QMetaObject::invokeMethod(this, [this, ok]() { emit flatpakUpdateCompleted(ok); },
+                                  Qt::QueuedConnection);
+    });
+    connect(t, &QThread::finished, t, &QObject::deleteLater);
+    t->start();
 }
 
 void Backend::dismissAutoUpdatePrompt()
@@ -2013,7 +2088,7 @@ void Backend::dismissAutoUpdatePrompt()
         if (doc.isObject()) obj = doc.object();
     }
 
-    obj["auto_update_prompted"] = true;
+    obj["update_source_prompted"] = true;
 
     QDir().mkpath(crConfigDir());
     QString tempPath = configPath + ".tmp";
@@ -2028,40 +2103,8 @@ void Backend::dismissAutoUpdatePrompt()
     }
 }
 
-static QString runFlatpakHostCommand(const QStringList &args, int timeoutMs = 15000)
+static bool remoteVersionIsNewer(const QString &remoteVersion, const QString &current)
 {
-    QProcess proc;
-    if (QFile::exists("/.flatpak-info")) {
-        proc.start("flatpak-spawn", QStringList{"--host", "flatpak"} + args);
-    } else {
-        proc.start("flatpak", args);
-    }
-    proc.waitForFinished(timeoutMs);
-    return proc.readAllStandardOutput();
-}
-
-void Backend::checkForFlatpakUpdate()
-{
-    // Only relevant inside or alongside a Flatpak install
-    QString remotes = runFlatpakHostCommand({"remote-list", "--user", "--columns=name"});
-    if (!remotes.contains("cloudredirect"))
-        return;
-
-    // Get remote version and compare against running version
-    QString info = runFlatpakHostCommand({"remote-info", "--user", "cloudredirect", "org.cloudredirect.CloudRedirect"});
-    QString remoteVersion;
-    for (const QString &line : info.split('\n')) {
-        if (line.trimmed().startsWith("Version:")) {
-            remoteVersion = line.mid(line.indexOf(':') + 1).trimmed();
-            break;
-        }
-    }
-
-    if (remoteVersion.isEmpty())
-        return;
-
-    // Compare versions: only notify if remote is strictly newer
-    QString current = QCoreApplication::applicationVersion();
     auto parseVer = [](const QString &v) -> QList<int> {
         // Strip prerelease ("-TEST4") and build metadata ("+bc5e38a") before
         // comparing, so "2.6.5+bc5e38a" parses as 2.6.5 rather than 2.6.0.
@@ -2075,21 +2118,56 @@ void Backend::checkForFlatpakUpdate()
 
     QList<int> rv = parseVer(remoteVersion);
     QList<int> cv = parseVer(current);
-    bool remoteNewer = false;
     for (int i = 0; i < 3; ++i) {
-        if (rv[i] > cv[i]) { remoteNewer = true; break; }
-        if (rv[i] < cv[i]) break;
+        if (rv[i] > cv[i]) return true;
+        if (rv[i] < cv[i]) return false;
     }
+    return false;
+}
 
-    if (remoteNewer)
-        emit flatpakUpdateAvailable();
+void Backend::checkForFlatpakUpdate()
+{
+    const QString current = QCoreApplication::applicationVersion();
+    QThread *t = QThread::create([this, current]() {
+        // Only an install with a remote behind it can update.
+        const QString origin = flatpakOriginRemote();
+        if (flatpakRemote(origin).url.isEmpty())
+            return;
+
+        // remote-info reads the version from the remote's appstream data,
+        // which is not refreshed for an app's own origin; fetch it first.
+        runFlatpakHost({"update", "--user", "--appstream", origin}, 60000);
+        FlatpakResult info = runFlatpakHost({"remote-info", "--user", origin, kFlatpakAppId}, 60000);
+        QString remoteVersion;
+        for (const QString &line : info.out.split('\n')) {
+            if (line.trimmed().startsWith("Version:")) {
+                remoteVersion = line.mid(line.indexOf(':') + 1).trimmed();
+                break;
+            }
+        }
+
+        if (!remoteVersion.isEmpty() && remoteVersionIsNewer(remoteVersion, current))
+            QMetaObject::invokeMethod(this, [this]() { emit flatpakUpdateAvailable(); },
+                                      Qt::QueuedConnection);
+    });
+    connect(t, &QThread::finished, t, &QObject::deleteLater);
+    t->start();
 }
 
 void Backend::applyFlatpakUpdate()
 {
-    QString output = runFlatpakHostCommand({"update", "--user", "-y", "org.cloudredirect.CloudRedirect"}, 120000);
-    bool ok = (output.contains("org.cloudredirect.CloudRedirect") && !output.contains("error:"));
-    emit flatpakUpdateCompleted(ok);
+    runFlatpakInBackground({"update", "--user", "-y", "--noninteractive", kFlatpakAppId});
+}
+
+void Backend::restartApp()
+{
+    // Start the (updated) app again from the host once this instance is gone,
+    // then quit. Without --watch-bus the host process outlives the sandbox.
+    if (QFile::exists("/.flatpak-info")) {
+        QProcess::startDetached("flatpak-spawn",
+            {"--host", "sh", "-c", "sleep 2; exec flatpak run " + kFlatpakAppId});
+    }
+    QCoreApplication::quit();
 }
 
 // ── Cloud provider migration ────────────────────────────────────────────

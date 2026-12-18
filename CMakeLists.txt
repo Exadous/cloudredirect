@@ -749,6 +749,15 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND (NOT LINUX_32BIT OR CMAKE_SIZEOF_VOID_
     set_tests_properties(linux_cli_setup_tests PROPERTIES TIMEOUT 60)
 endif()
 
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_executable(linux_flatpak_update_tests tests/linux_flatpak_update_tests.cpp)
+    target_include_directories(linux_flatpak_update_tests PRIVATE src/platform/linux)
+    target_compile_options(linux_flatpak_update_tests PRIVATE -UNDEBUG)
+    add_test(NAME linux_flatpak_update_tests COMMAND ${CMAKE_COMMAND} -E env ${CR_TEST_ENV_CROSS}
+        $<TARGET_FILE:linux_flatpak_update_tests>)
+    set_tests_properties(linux_flatpak_update_tests PROPERTIES TIMEOUT 60)
+endif()
+
 # ── UI (Windows only) ───────────────────────────────────────────────────
 
 if(WIN32)

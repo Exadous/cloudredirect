@@ -97,9 +97,10 @@ ApplicationWindow {
 
     Dialog {
         id: restartDialog
-        title: "Restart Required"
+        title: "Update Installed"
         modal: true
         standardButtons: Dialog.Ok
+        onAccepted: if (backend) backend.restartApp()
         anchors.centerIn: parent
         width: Math.min(parent.width - 80, 440)
 
@@ -107,7 +108,7 @@ ApplicationWindow {
             anchors.fill: parent
 
             Label {
-                text: "CloudRedirect has been updated. Please restart the application to use the new version."
+                text: "CloudRedirect has been updated. Click OK to restart it with the new version."
                 wrapMode: Text.WordWrap
                 Layout.fillWidth: true
             }
@@ -134,7 +135,7 @@ ApplicationWindow {
             }
 
             Label {
-                text: "CloudRedirect can add its update repository so new versions are installed automatically via Flatpak. You can remove it later from Settings."
+                text: "This copy of CloudRedirect has no update source. It can reinstall itself once from the CloudRedirect GitHub repository; after that, new versions arrive through Flatpak updates."
                 wrapMode: Text.WordWrap
                 Layout.fillWidth: true
                 opacity: 0.7

@@ -12,6 +12,7 @@ const char* CR_GetVersion() { return CR_VERSION_STRING; }
 #include "cloud_hooks.h"
 #include "cloud_intercept.h"
 #include "cloud_storage.h"
+#include "flatpak_update.h"
 #include "http_server.h"
 #include "legacy_metadata_cleanup.h"
 #include "log.h"
@@ -119,9 +120,34 @@ static bool ReadConfigBool(const char* key, bool defaultVal)
 static bool NotificationsEnabled() { return ReadConfigBool("notifications_enabled", true); }
 static bool StatsSyncEnabled()     { return ReadConfigBool("stats_sync_enabled", true); }
 
-static void Notify(const char* msg, bool critical = false)
+// Read by FlatpakUpdate::ReadVersionFromFile in other copies of this library.
+static const char kVersionTag[] = CR_VERSION_MARKER CR_VERSION_STRING;
+
+// Steam only loads the library the app installed; when the CloudRedirect
+// Flatpak has updated itself to a newer one, point the user at the app.
+static std::string UpdateHint()
+{
+    static const std::string hint = [] {
+        const std::string newer = FlatpakUpdate::NewerBundledVersion(CR_VERSION_STRING, XdgDataHome());
+        if (newer.empty()) return std::string();
+        Log::Info("CloudRedirect app has library %s (loaded %s)", newer.c_str(), CR_VERSION_STRING);
+        return " CloudRedirect " + FlatpakUpdate::ShortVersion(newer) +
+               " is ready: open the CloudRedirect app to finish the update.";
+    }();
+    return hint;
+}
+
+static void Notify(const char* text, bool critical = false)
 {
     if (!NotificationsEnabled()) return;
+
+    std::string full = text;
+    const std::string hint = UpdateHint();
+    if (!hint.empty()) {
+        if (!full.empty() && full.back() != '.') full += '.';
+        full += hint;
+    }
+    const char* msg = full.c_str();
 
     const std::string cli = XdgDataHome() + "/CloudRedirect/cloud_redirect_cli";
     // Double-fork so the short-lived notifier is reparented to init and never
@@ -247,7 +273,7 @@ static void DoInit()
 {
     DebugLog("[CR] DoInit: version=" CR_VERSION_STRING " finding steamclient.so in /proc/self/maps\n");
     Log::Info("=== CloudRedirect loaded [BUILD:" CR_RELEASE_VERSION "] ===");
-    Log::Info("CloudRedirect build %s", CR_VERSION_STRING);
+    Log::Info("CloudRedirect build %s", kVersionTag + sizeof(CR_VERSION_MARKER) - 1);
 
     // Kill-switch: if disable file exists, bail without hooking
     {
