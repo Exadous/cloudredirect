@@ -40,3 +40,4 @@ release-*/
 !tests/linux_inline_hook_tests.cpp
 !tests/linux_notify_fixture.c
 !tests/linux_stats_seed_shutdown_tests.cpp
+!tests/linux_appinfo_shard_tests.cpp

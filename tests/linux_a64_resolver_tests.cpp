@@ -120,6 +120,29 @@ static void Synthetic() {
                                              {data, strings, false, true},
                                              {strings, b + im.size, true, false}};
     Require(!LinuxA64::Resolve(execSlot, a), "executable GOT slot accepted");
+
+    // Newer clients: ReadConfigU64 calls a find-only lookup through a `b` thunk;
+    // FindKey is found by its shape: same counter load, create flag, '/' split.
+    const uintptr_t thunk = helpers + 0x4c0, lookup = helpers + 0x500, newFindKey = helpers + 0x600;
+    im.put(0x14c0, {B(thunk, lookup)});
+    // sub sp,#0x460 ; adrp x2,counter page ; ldr x2,[x2,#0x80] ; mov w1,#'/' ; ret
+    im.put(0x1500, {0xd11183ff, Adrp(2, 2), 0xf9404042, 0x528005e1, 0xd65f03c0});
+    // sub sp,#0x480 ; adrp x4 ; ldr x4,[x4,#0x80] ; and w27,w2,#0xff ; mov w1,#'/' ; ret
+    im.put(0x1600, {0xd11203ff, Adrp(4, 2), 0xf9404084, 0x12001c5b, 0x528005e1, 0xd65f03c0});
+    im.put(0x1018, {Bl(readConfig + 0x18, thunk)});
+    Require(LinuxA64::Resolve(ranges, a) && a.findKey == newFindKey && a.getSection == section,
+            "FindKey behind a find-only lookup not resolved");
+    // A second FindKey-shaped function is ambiguous.
+    im.put(0x1700, {0xd11203ff, Adrp(4, 2), 0xf9404084, 0x12001c5b, 0x528005e1, 0xd65f03c0});
+    Require(!LinuxA64::Resolve(ranges, a), "ambiguous FindKey accepted");
+    im.put(0x1700, {0xd65f03c0});
+    // Without the create flag or the '/' split it is not FindKey.
+    im.put(0x160c, {0xd503201f});
+    Require(!LinuxA64::Resolve(ranges, a), "FindKey without create flag accepted");
+    im.put(0x160c, {0x12001c5b, 0xd503201f});
+    Require(!LinuxA64::Resolve(ranges, a), "FindKey without '/' split accepted");
+    im.put(0x1610, {0x528005e1});
+    Require(LinuxA64::Resolve(ranges, a) && a.findKey == newFindKey, "restored FindKey not resolved");
     munmap(im.mem, im.size);
 }
 

@@ -364,7 +364,9 @@ static std::string g_steamPath;
 static std::string g_manifestEndpoint;
 static RecvPktFn g_originalRecvPkt = nullptr;       // trampoline to original RecvPkt (via inline detour)
 static uint8_t* g_recvPktDetourSite = nullptr;      // address of hooked RecvPkt prologue (for shutdown restore)
-static uint8_t  g_recvPktOrigBytes[15] = {};        // original bytes we overwrote
+static uint8_t  g_recvPktOrigBytes[16] = {};        // original bytes we overwrote
+static size_t   g_recvPktCopyLen = 0;               // how many of them (prologue-dependent)
+static HMODULE  g_recvPktModule = nullptr;          // module that held RecvPkt when we patched it
 static uint8_t* g_recvPktTrampoline = nullptr;      // executable trampoline page
 static std::atomic<void*> g_cmInterface{nullptr};  // real CCMInterface* (found via CSteamEngine)
 static std::atomic<bool> g_shuttingDown{false};
@@ -4869,14 +4871,45 @@ void Init(const std::string& steamPath, bool cloudSaveOnly, CR_NotifyFn notifyCa
 // InstallRecvPktDetour: inline-hook CCMConnection::RecvPkt via sig-scan.
 // Finds the function by scanning for the VProf string reference.
 static constexpr size_t DETOUR_PATCH_SIZE = 14;   // FF 25 00 00 00 00 <8-byte addr>
-static constexpr size_t TRAMPOLINE_COPY  = 15;    // first 3 instructions of RecvPkt prologue
 
-// Bytes the trampoline relocates: mov [rsp+8],rbx; mov [rsp+10h],rsi; push rdi;
-// sub rsp,20h. None is RIP-relative, so copying them verbatim is safe. Anything
-// else (another build, or someone else's detour) means we must not patch.
-static constexpr uint8_t kRecvPktPrologue[TRAMPOLINE_COPY] = {
-    0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x74, 0x24, 0x10,
-    0x57, 0x48, 0x83, 0xEC, 0x20 };
+// Prologues the trampoline may relocate. Each is whole instructions, at least
+// DETOUR_PATCH_SIZE bytes, none RIP-relative, so copying them verbatim is safe.
+// Anything else (another build, or someone else's detour) means we must not patch.
+struct RecvPktPrologue {
+    const char* desc;
+    size_t len;
+    uint8_t bytes[16];
+};
+static constexpr RecvPktPrologue kRecvPktPrologues[] = {
+    { "mov [rsp+8],rbx; mov [rsp+10h],rsi; push rdi; sub rsp,20h", 15,
+      { 0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x74, 0x24, 0x10,
+        0x57, 0x48, 0x83, 0xEC, 0x20 } },
+    { "push rbx; push rbp; push rsi; sub rsp,30h; mov rbp,rdx; mov rsi,rcx", 14,
+      { 0x40, 0x53, 0x55, 0x56, 0x48, 0x83, 0xEC, 0x30, 0x48, 0x8B,
+        0xEA, 0x48, 0x8B, 0xF1 } },
+};
+static_assert([] {
+    for (const auto& p : kRecvPktPrologues)
+        if (p.len < DETOUR_PATCH_SIZE || p.len > sizeof(p.bytes)) return false;
+    return true;
+}(), "each RecvPkt prologue must cover the patch and fit its buffer");
+
+// Start of the function containing addr, from the module's exception table.
+// Follows chained entries, so a cold block split off the function still leads
+// back to its real entry point.
+static uint8_t* FindFunctionStart(const uint8_t* addr) {
+    DWORD64 imageBase = 0;
+    PRUNTIME_FUNCTION rf = RtlLookupFunctionEntry((DWORD64)addr, &imageBase, nullptr);
+    for (int depth = 0; rf && depth < 8; ++depth) {
+        const uint8_t* unwind = (const uint8_t*)(imageBase + rf->UnwindData);
+        const uint8_t flags = unwind[0] >> 3;
+        if (!(flags & UNW_FLAG_CHAININFO))
+            return (uint8_t*)(imageBase + rf->BeginAddress);
+        const uint8_t codeCount = unwind[2];
+        rf = (PRUNTIME_FUNCTION)(unwind + 4 + ((codeCount + 1) & ~1) * 2);
+    }
+    return nullptr;
+}
 
 void InstallRecvPktDetour() {
     if (g_recvPktDetourSite) return;
@@ -4917,41 +4950,47 @@ void InstallRecvPktDetour() {
     if (!leaRef) { LOG("[RecvPkt] LEA reference to VProf string not found"); return; }
     LOG("[RecvPkt] LEA ref at %p (RVA 0x%llX)", leaRef, (uint64_t)(leaRef - base));
 
-    // Walk backward to find the function prologue (48 89 5C 24 08).
-    uint8_t* funcStart = nullptr;
-    for (const uint8_t* p = leaRef; p > leaRef - 0x200 && p > base + 0x1000; --p) {
-        if (p[0] == 0x48 && p[1] == 0x89 && p[2] == 0x5C && p[3] == 0x24 && p[4] == 0x08) {
-            funcStart = (uint8_t*)p;
-            break;
-        }
-    }
-    if (!funcStart) { LOG("[RecvPkt] could not locate function prologue"); return; }
-    LOG("[RecvPkt] CCMConnection::RecvPkt at %p (RVA 0x%llX)", funcStart, (uint64_t)(funcStart - base));
-    if (memcmp(funcStart, kRecvPktPrologue, TRAMPOLINE_COPY) != 0) {
-        LOG("[RecvPkt] Unexpected prologue bytes, not hooking");
+    uint8_t* funcStart = FindFunctionStart(leaRef);
+    if (!funcStart || funcStart < base || funcStart > leaRef) {
+        LOG("[RecvPkt] could not locate function start in exception table");
         return;
     }
+    LOG("[RecvPkt] CCMConnection::RecvPkt at %p (RVA 0x%llX)", funcStart, (uint64_t)(funcStart - base));
+
+    const RecvPktPrologue* prologue = nullptr;
+    for (const auto& known : kRecvPktPrologues) {
+        if (memcmp(funcStart, known.bytes, known.len) == 0) { prologue = &known; break; }
+    }
+    if (!prologue) {
+        char hex[16 * 3 + 1] = {};
+        for (size_t i = 0; i < 16; ++i)
+            snprintf(hex + i * 3, sizeof(hex) - i * 3, "%02X ", funcStart[i]);
+        LOG("[RecvPkt] Unexpected prologue bytes, not hooking: %s", hex);
+        return;
+    }
+    const size_t copyLen = prologue->len;
+    LOG("[RecvPkt] Prologue: %s (%zu bytes)", prologue->desc, copyLen);
 
     // Allocate executable trampoline.
     g_recvPktTrampoline = (uint8_t*)VirtualAlloc(nullptr, 64,
         MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
     if (!g_recvPktTrampoline) { LOG("[RecvPkt] VirtualAlloc trampoline failed"); return; }
 
-    // Copy original prologue bytes (15 bytes = 3 full instructions).
-    memcpy(g_recvPktOrigBytes, funcStart, TRAMPOLINE_COPY);
-    memcpy(g_recvPktTrampoline, funcStart, TRAMPOLINE_COPY);
+    // Copy the original prologue (whole instructions).
+    memcpy(g_recvPktOrigBytes, funcStart, copyLen);
+    memcpy(g_recvPktTrampoline, funcStart, copyLen);
 
-    // Append JMP [rip+0] <original+15> to trampoline.
-    g_recvPktTrampoline[TRAMPOLINE_COPY + 0] = 0xFF;
-    g_recvPktTrampoline[TRAMPOLINE_COPY + 1] = 0x25;
-    memset(g_recvPktTrampoline + TRAMPOLINE_COPY + 2, 0, 4);  // disp = 0
-    uintptr_t resumeAddr = (uintptr_t)funcStart + TRAMPOLINE_COPY;
-    memcpy(g_recvPktTrampoline + TRAMPOLINE_COPY + 6, &resumeAddr, 8);
+    // Append JMP [rip+0] <original+copyLen> to trampoline.
+    g_recvPktTrampoline[copyLen + 0] = 0xFF;
+    g_recvPktTrampoline[copyLen + 1] = 0x25;
+    memset(g_recvPktTrampoline + copyLen + 2, 0, 4);  // disp = 0
+    uintptr_t resumeAddr = (uintptr_t)funcStart + copyLen;
+    memcpy(g_recvPktTrampoline + copyLen + 6, &resumeAddr, 8);
     g_originalRecvPkt = (RecvPktFn)g_recvPktTrampoline;
 
     // Patch original with JMP [rip+0] <hook>.
     DWORD oldProt;
-    if (!VirtualProtect(funcStart, TRAMPOLINE_COPY, PAGE_EXECUTE_READWRITE, &oldProt)) {
+    if (!VirtualProtect(funcStart, copyLen, PAGE_EXECUTE_READWRITE, &oldProt)) {
         LOG("[RecvPkt] VirtualProtect failed (%u)", GetLastError());
         VirtualFree(g_recvPktTrampoline, 0, MEM_RELEASE);
         g_recvPktTrampoline = nullptr;
@@ -4963,9 +5002,12 @@ void InstallRecvPktDetour() {
     memset(funcStart + 2, 0, 4);   // disp = 0
     uintptr_t hookAddr = (uintptr_t)RecvPktMonitorHook;
     memcpy(funcStart + 6, &hookAddr, 8);
-    funcStart[14] = 0x90;          // NOP the 15th byte
-    FlushInstructionCache(GetCurrentProcess(), funcStart, TRAMPOLINE_COPY);
-    VirtualProtect(funcStart, TRAMPOLINE_COPY, oldProt, &oldProt);
+    for (size_t i = DETOUR_PATCH_SIZE; i < copyLen; ++i)
+        funcStart[i] = 0x90;       // NOP the rest of the last copied instruction
+    FlushInstructionCache(GetCurrentProcess(), funcStart, copyLen);
+    VirtualProtect(funcStart, copyLen, oldProt, &oldProt);
+    g_recvPktCopyLen = copyLen;
+    g_recvPktModule = hSC;
     g_recvPktDetourSite = funcStart;
 
     LOG("[RecvPkt] Detour installed: hook=%p trampoline=%p original=%p",
@@ -6181,12 +6223,23 @@ static void ShutdownImpl() {
 
     // Restore RecvPkt inline detour (write back original prologue bytes).
     if (g_recvPktDetourSite) {
+        // Steam may unload its client before ExitProcess. Then the patch went
+        // with it, and the address may now belong to something else.
+        HMODULE owner = nullptr;
+        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                           GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           reinterpret_cast<LPCWSTR>(g_recvPktDetourSite), &owner);
         DWORD oldProt;
-        if (VirtualProtect(g_recvPktDetourSite, TRAMPOLINE_COPY, PAGE_EXECUTE_READWRITE, &oldProt)) {
-            memcpy(g_recvPktDetourSite, g_recvPktOrigBytes, TRAMPOLINE_COPY);
-            FlushInstructionCache(GetCurrentProcess(), g_recvPktDetourSite, TRAMPOLINE_COPY);
-            VirtualProtect(g_recvPktDetourSite, TRAMPOLINE_COPY, oldProt, &oldProt);
+        if (owner != g_recvPktModule) {
+            LOG("Shutdown: Steam client no longer loaded at %p, RecvPkt detour left with it",
+                g_recvPktDetourSite);
+        } else if (VirtualProtect(g_recvPktDetourSite, g_recvPktCopyLen, PAGE_EXECUTE_READWRITE, &oldProt)) {
+            memcpy(g_recvPktDetourSite, g_recvPktOrigBytes, g_recvPktCopyLen);
+            FlushInstructionCache(GetCurrentProcess(), g_recvPktDetourSite, g_recvPktCopyLen);
+            VirtualProtect(g_recvPktDetourSite, g_recvPktCopyLen, oldProt, &oldProt);
             LOG("Shutdown: restored RecvPkt detour at %p", g_recvPktDetourSite);
+        } else {
+            LOG("Shutdown: VirtualProtect failed restoring RecvPkt detour (%u)", GetLastError());
         }
         g_recvPktDetourSite = nullptr;
         // Trampoline page deliberately leaked (another thread may be mid-trampoline).
