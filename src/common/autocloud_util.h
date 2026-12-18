@@ -313,6 +313,82 @@ inline const AppInfoKVNode* FindChild(const std::vector<AppInfoKVNode>& nodes, c
     return nullptr;
 }
 
+// Sharded appinfo (Steam 1797451042 and later)
+//
+// Steam replaced appcache/appinfo.vdf with appcache/appinfo/appinfo_XX.vdf,
+// XX = 00..ff in lowercase hex. Each shard is laid out as:
+//   header: magic 0x0756442A, universe, shard index, shard count, app count,
+//           index bytes, string count, string bytes, data bytes, 8 more bytes
+//   index:  per app {app id, data offset, data size, extra bytes} + extra bytes
+//   strings: the shard's own NUL-terminated string table
+//   data:   per app SHA-1 of its KV, then binary KV whose keys index the table
+// The app-to-shard mapping isn't known, so callers search every shard.
+
+static constexpr uint32_t kAppInfoShardMagic = 0x0756442A;
+static constexpr size_t kAppInfoShardHeaderBytes = 44;
+static constexpr uint32_t kMaxAppInfoShards = 256;
+
+enum class AppInfoShardLookup { NotHere, Found, Invalid };
+
+// Looks for appId in one shard's bytes. expectedShard is the shard's own index;
+// shardCount receives the count the header declares.
+inline AppInfoShardLookup FindAppInAppInfoShard(const std::vector<uint8_t>& bytes, uint32_t expectedShard,
+                                                uint32_t appId, uint32_t& shardCount,
+                                                std::vector<AppInfoKVNode>& tree) {
+    size_t offset = 0;
+    uint32_t magic = 0, universe = 0, shard = 0, count = 0, appCount = 0;
+    uint32_t indexBytes = 0, stringCount = 0, stringBytes = 0, dataBytes = 0;
+    if (!ReadU32(bytes, offset, magic) || !ReadU32(bytes, offset, universe) ||
+        !ReadU32(bytes, offset, shard) || !ReadU32(bytes, offset, count) ||
+        !ReadU32(bytes, offset, appCount) || !ReadU32(bytes, offset, indexBytes) ||
+        !ReadU32(bytes, offset, stringCount) || !ReadU32(bytes, offset, stringBytes) ||
+        !ReadU32(bytes, offset, dataBytes)) {
+        return AppInfoShardLookup::Invalid;
+    }
+    if (magic != kAppInfoShardMagic || shard != expectedShard || count == 0 ||
+        count > kMaxAppInfoShards || stringCount > kMaxAppInfoStrings) {
+        return AppInfoShardLookup::Invalid;
+    }
+    shardCount = count;
+
+    const uint64_t stringStart = kAppInfoShardHeaderBytes + (uint64_t)indexBytes;
+    const uint64_t dataStart = stringStart + stringBytes;
+    if (dataStart + dataBytes != bytes.size()) return AppInfoShardLookup::Invalid;
+
+    size_t pos = kAppInfoShardHeaderBytes;
+    for (uint32_t i = 0; i < appCount; ++i) {
+        uint32_t id = 0, dataOffset = 0, dataSize = 0, extraBytes = 0;
+        if (!ReadU32(bytes, pos, id) || !ReadU32(bytes, pos, dataOffset) ||
+            !ReadU32(bytes, pos, dataSize) || !ReadU32(bytes, pos, extraBytes) ||
+            pos > stringStart || extraBytes > stringStart - pos) {
+            return AppInfoShardLookup::Invalid;
+        }
+        pos += extraBytes;
+        if (id != appId) continue;
+
+        constexpr uint32_t kRecordHashBytes = 20;
+        if (dataSize < kRecordHashBytes || dataOffset > dataBytes || dataSize > dataBytes - dataOffset)
+            return AppInfoShardLookup::Invalid;
+
+        std::vector<std::string> strings;
+        strings.reserve(stringCount);
+        size_t st = static_cast<size_t>(stringStart);
+        for (uint32_t s = 0; s < stringCount; ++s) {
+            if (st >= dataStart) return AppInfoShardLookup::Invalid;
+            strings.push_back(ReadCStringFromBytes(bytes, st));
+        }
+        if (st != dataStart) return AppInfoShardLookup::Invalid;
+
+        const size_t recordStart = static_cast<size_t>(dataStart) + dataOffset;
+        std::vector<uint8_t> kv(bytes.begin() + recordStart + kRecordHashBytes,
+                                bytes.begin() + recordStart + dataSize);
+        size_t kvOffset = 0;
+        tree = ParseAppInfoKV(kv, kvOffset, strings);
+        return AppInfoShardLookup::Found;
+    }
+    return pos == stringStart ? AppInfoShardLookup::NotHere : AppInfoShardLookup::Invalid;
+}
+
 // Windows version detection for root overrides
 
 inline int WindowsVersionRank(std::string osName) {
