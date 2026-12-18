@@ -1,8 +1,9 @@
 name: Flatpak repository
 
-# Publishes the signed Flatpak repository on GitHub Pages (gh-pages branch) and
-# attaches a bundle that updates from it. Runs for each published release, or
-# by hand (the bundle is then only uploaded as a workflow artifact).
+# Publishes the signed Flatpak repository (x86-64 and aarch64) on GitHub Pages
+# (gh-pages branch) and attaches one bundle per architecture that updates from
+# it. Runs for each published release, or by hand (the bundles are then only
+# uploaded as workflow artifacts).
 
 on:
   release:
@@ -20,11 +21,10 @@ env:
   APP_ID: org.cloudredirect.CloudRedirect
   REPO_URL: https://exadous.github.io/cloudredirect/repo/
   RUNTIME_REPO: https://dl.flathub.org/repo/flathub.flatpakrepo
-  BUNDLE: CloudRedirect-x86_64.flatpak
 
 jobs:
-  native:
-    name: Steam Runtime library
+  native-x86_64:
+    name: Library (x86-64)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -39,16 +39,46 @@ jobs:
           scripts/stage-flatpak.sh
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         with:
-          name: flatpak-native
+          name: flatpak-native-x86_64
           path: |
             flatpak/cloud_redirect.so
             flatpak/cloud_redirect_cli
           if-no-files-found: error
 
-  publish:
-    name: Build, sign and publish
-    needs: native
+  native-aarch64:
+    name: Library (aarch64)
     runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang llvm cmake ninja-build make binutils perl \
+            binutils-aarch64-linux-gnu qemu-user-static
+      - name: Build, test under QEMU and validate
+        run: |
+          scripts/build-linux64.sh arm64
+          scripts/stage-flatpak.sh build-arm64 aarch64
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: flatpak-native-aarch64
+          path: |
+            flatpak/cloud_redirect.so
+            flatpak/cloud_redirect_cli
+          if-no-files-found: error
+
+  build:
+    name: App (${{ matrix.arch }})
+    needs: [native-x86_64, native-aarch64]
+    strategy:
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     container:
       image: ghcr.io/flathub-infra/flatpak-github-actions:kde-6.10
@@ -57,8 +87,37 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
         with:
-          name: flatpak-native
+          name: flatpak-native-${{ matrix.arch }}
           path: flatpak
+      - name: Build
+        run: |
+          flatpak remote-add --user --if-not-exists flathub "$RUNTIME_REPO"
+          flatpak-builder --user --disable-rofiles-fuse --force-clean --arch=${{ matrix.arch }} \
+            --install-deps-from=flathub --repo=build-repo \
+            build-dir flatpak/$APP_ID.yml
+          # Unsigned transfer bundle; the publish job signs it into the repository.
+          flatpak build-bundle --arch=${{ matrix.arch }} build-repo app-${{ matrix.arch }}.flatpak "$APP_ID" master
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: flatpak-build-${{ matrix.arch }}
+          path: app-${{ matrix.arch }}.flatpak
+          if-no-files-found: error
+
+  publish:
+    name: Sign and publish
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    container:
+      image: ghcr.io/flathub-infra/flatpak-github-actions:kde-6.10
+      options: --privileged
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          pattern: flatpak-build-*
+          merge-multiple: true
+          path: builds
 
       - name: Import the signing key
         env:
@@ -90,14 +149,13 @@ jobs:
             git -C pages remote add origin "$url"
           fi
 
-      - name: Build into the repository
+      - name: Sign into the repository
         run: |
-          flatpak remote-add --user --if-not-exists flathub "$RUNTIME_REPO"
-          flatpak-builder --user --disable-rofiles-fuse --force-clean \
-            --install-deps-from=flathub \
-            --gpg-sign="$GPG_KEY_ID" --gpg-homedir="$GNUPGHOME" \
-            --repo=pages/repo \
-            build-dir flatpak/$APP_ID.yml
+          [ -d pages/repo ] || ostree init --mode=archive-z2 --repo=pages/repo
+          for arch in x86_64 aarch64; do
+            flatpak build-import-bundle --gpg-sign="$GPG_KEY_ID" --gpg-homedir="$GNUPGHOME" \
+              --no-update-summary pages/repo builds/app-$arch.flatpak
+          done
           flatpak build-update-repo --gpg-sign="$GPG_KEY_ID" --gpg-homedir="$GNUPGHOME" \
             --title=CloudRedirect --default-branch=master \
             --generate-static-deltas --prune --prune-depth=5 \
@@ -115,14 +173,19 @@ jobs:
             echo "GPGKey=$(base64 -w0 flatpak/cloudredirect.gpg)"
           } > pages/cloudredirect.flatpakref
           touch pages/.nojekyll
+          ostree refs --repo=pages/repo | sort
 
-      - name: Build the bundle
+      - name: Build the bundles
         run: |
-          flatpak build-bundle --repo-url="$REPO_URL" --runtime-repo="$RUNTIME_REPO" \
-            --gpg-keys=flatpak/cloudredirect.gpg \
-            pages/repo "$BUNDLE" "$APP_ID" master
-          sha256sum "$BUNDLE" | cut -d' ' -f1 > "$BUNDLE.sha256"
-          cat "$BUNDLE.sha256"
+          mkdir -p out
+          for arch in x86_64 aarch64; do
+            bundle=out/CloudRedirect-$arch.flatpak
+            flatpak build-bundle --arch=$arch --repo-url="$REPO_URL" --runtime-repo="$RUNTIME_REPO" \
+              --gpg-keys=flatpak/cloudredirect.gpg \
+              pages/repo "$bundle" "$APP_ID" master
+            sha256sum "$bundle" | cut -d' ' -f1 > "$bundle.sha256"
+            echo "$(cat "$bundle.sha256")  $bundle"
+          done
 
       - name: Publish the repository
         run: |
@@ -133,23 +196,22 @@ jobs:
 
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         with:
-          name: ${{ env.BUNDLE }}
-          path: |
-            ${{ env.BUNDLE }}
-            ${{ env.BUNDLE }}.sha256
+          name: CloudRedirect-flatpak
+          path: out/
           if-no-files-found: error
 
   attach:
-    name: Attach the bundle to the release
+    name: Attach the bundles to the release
     if: github.event_name == 'release'
     needs: publish
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
         with:
-          name: ${{ env.BUNDLE }}
+          name: CloudRedirect-flatpak
+          path: out
       - name: Upload
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.event.release.tag_name }}
-        run: gh release upload "$TAG" "$BUNDLE" "$BUNDLE.sha256" --clobber -R "$GITHUB_REPOSITORY"
+        run: gh release upload "$TAG" out/* --clobber -R "$GITHUB_REPOSITORY"

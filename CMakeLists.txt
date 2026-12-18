@@ -583,6 +583,15 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SIZEOF_VOID_P EQUAL 8 AND NOT LI
         target_include_directories(deployer_file_tests PRIVATE ui-linux/src)
         target_link_libraries(deployer_file_tests PRIVATE Qt6::Core)
         add_test(NAME deployer_file_tests COMMAND deployer_file_tests)
+
+        add_executable(deployer_session_tests
+            tests/deployer_session_tests.cpp
+            ui-linux/src/deployer.cpp
+            ui-linux/src/steam_launcher.cpp)
+        set_target_properties(deployer_session_tests PROPERTIES AUTOMOC ON)
+        target_include_directories(deployer_session_tests PRIVATE ui-linux/src)
+        target_link_libraries(deployer_session_tests PRIVATE Qt6::Core)
+        add_test(NAME deployer_session_tests COMMAND deployer_session_tests)
     endif()
 endif()
 
