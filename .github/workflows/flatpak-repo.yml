@@ -151,7 +151,15 @@ jobs:
 
       - name: Sign into the repository
         run: |
-          [ -d pages/repo ] || ostree init --mode=archive-z2 --repo=pages/repo
+          if [ -d pages/repo ]; then
+            # Git keeps no empty directories; restore the ones ostree expects.
+            for d in refs/heads refs/mirrors refs/remotes objects tmp state extensions; do
+              mkdir -p "pages/repo/$d"
+            done
+          else
+            mkdir -p pages
+            ostree init --mode=archive-z2 --repo=pages/repo
+          fi
           for arch in x86_64 aarch64; do
             flatpak build-import-bundle --gpg-sign="$GPG_KEY_ID" --gpg-homedir="$GNUPGHOME" \
               --no-update-summary pages/repo builds/app-$arch.flatpak
