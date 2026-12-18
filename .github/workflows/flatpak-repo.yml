@@ -1,0 +1,155 @@
+name: Flatpak repository
+
+# Publishes the signed Flatpak repository on GitHub Pages (gh-pages branch) and
+# attaches a bundle that updates from it. Runs for each published release, or
+# by hand (the bundle is then only uploaded as a workflow artifact).
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: flatpak-repo
+  cancel-in-progress: false
+
+env:
+  APP_ID: org.cloudredirect.CloudRedirect
+  REPO_URL: https://exadous.github.io/cloudredirect/repo/
+  RUNTIME_REPO: https://dl.flathub.org/repo/flathub.flatpakrepo
+  BUNDLE: CloudRedirect-x86_64.flatpak
+
+jobs:
+  native:
+    name: Steam Runtime library
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang cmake ninja-build make binutils perl
+      - name: Build and validate
+        run: |
+          scripts/build-linux64.sh
+          scripts/stage-flatpak.sh
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: flatpak-native
+          path: |
+            flatpak/cloud_redirect.so
+            flatpak/cloud_redirect_cli
+          if-no-files-found: error
+
+  publish:
+    name: Build, sign and publish
+    needs: native
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    container:
+      image: ghcr.io/flathub-infra/flatpak-github-actions:kde-6.10
+      options: --privileged
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: flatpak-native
+          path: flatpak
+
+      - name: Import the signing key
+        env:
+          FLATPAK_GPG_KEY: ${{ secrets.FLATPAK_GPG_KEY }}
+        run: |
+          test -n "$FLATPAK_GPG_KEY" || { echo "FLATPAK_GPG_KEY secret is missing"; exit 1; }
+          export GNUPGHOME="$RUNNER_TEMP/gnupg"
+          mkdir -m 700 -p "$GNUPGHOME"
+          printf '%s\n' "$FLATPAK_GPG_KEY" | gpg --batch --import
+          key=$(gpg --batch --list-secret-keys --with-colons | awk -F: '/^sec/ {print $5; exit}')
+          # Only sign with the key whose public half ships in the app.
+          have=$(gpg --batch --list-secret-keys --with-colons | awk -F: '/^fpr/ {print $10; exit}')
+          want=$(gpg --batch --with-colons --import-options show-only --import flatpak/cloudredirect.gpg | awk -F: '/^fpr/ {print $10; exit}')
+          [ -n "$have" ] && [ "$have" = "$want" ] || { echo "Signing key does not match flatpak/cloudredirect.gpg"; exit 1; }
+          echo "GNUPGHOME=$GNUPGHOME" >> "$GITHUB_ENV"
+          echo "GPG_KEY_ID=$key" >> "$GITHUB_ENV"
+
+      - name: Get the published repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          url="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          if git ls-remote --exit-code --heads "$url" gh-pages >/dev/null; then
+            git clone -q --depth 1 --branch gh-pages "$url" pages
+          else
+            git init -q -b gh-pages pages
+            git -C pages remote add origin "$url"
+          fi
+
+      - name: Build into the repository
+        run: |
+          flatpak remote-add --user --if-not-exists flathub "$RUNTIME_REPO"
+          flatpak-builder --user --disable-rofiles-fuse --force-clean \
+            --install-deps-from=flathub \
+            --gpg-sign="$GPG_KEY_ID" --gpg-homedir="$GNUPGHOME" \
+            --repo=pages/repo \
+            build-dir flatpak/$APP_ID.yml
+          flatpak build-update-repo --gpg-sign="$GPG_KEY_ID" --gpg-homedir="$GNUPGHOME" \
+            --title=CloudRedirect --default-branch=master \
+            --generate-static-deltas --prune --prune-depth=5 \
+            pages/repo
+          cp flatpak/cloud_redirect_icon.svg pages/repo/icon.svg
+          cp flatpak/cloudredirect.flatpakrepo pages/cloudredirect.flatpakrepo
+          {
+            echo "[Flatpak Ref]"
+            echo "Name=$APP_ID"
+            echo "Branch=master"
+            echo "Title=CloudRedirect"
+            echo "Url=$REPO_URL"
+            echo "RuntimeRepo=$RUNTIME_REPO"
+            echo "IsRuntime=false"
+            echo "GPGKey=$(base64 -w0 flatpak/cloudredirect.gpg)"
+          } > pages/cloudredirect.flatpakref
+          touch pages/.nojekyll
+
+      - name: Build the bundle
+        run: |
+          flatpak build-bundle --repo-url="$REPO_URL" --runtime-repo="$RUNTIME_REPO" \
+            --gpg-keys=flatpak/cloudredirect.gpg \
+            pages/repo "$BUNDLE" "$APP_ID" master
+          sha256sum "$BUNDLE" | cut -d' ' -f1 > "$BUNDLE.sha256"
+          cat "$BUNDLE.sha256"
+
+      - name: Publish the repository
+        run: |
+          cd pages
+          git add -A
+          git commit -q -m "Publish ${GITHUB_REF_NAME} (${GITHUB_SHA::7})"
+          git push -q origin gh-pages
+
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: ${{ env.BUNDLE }}
+          path: |
+            ${{ env.BUNDLE }}
+            ${{ env.BUNDLE }}.sha256
+          if-no-files-found: error
+
+  attach:
+    name: Attach the bundle to the release
+    if: github.event_name == 'release'
+    needs: publish
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: ${{ env.BUNDLE }}
+      - name: Upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: gh release upload "$TAG" "$BUNDLE" "$BUNDLE.sha256" --clobber -R "$GITHUB_REPOSITORY"

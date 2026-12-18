@@ -104,6 +104,7 @@ public:
     Q_INVOKABLE void dismissAutoUpdatePrompt();
     Q_INVOKABLE void checkForFlatpakUpdate();
     Q_INVOKABLE void applyFlatpakUpdate();
+    Q_INVOKABLE void restartApp();
 
     // The provider currently active in config.json (empty if none/local).
     Q_INVOKABLE QString activeProvider() const;
@@ -142,6 +143,7 @@ signals:
     void providerTestFinished(const QString &provider, bool ok, const QString &error);
 
 private:
+    void runFlatpakInBackground(const QStringList &args);
     QString resolveTokenPath(const QString &provider) const;
     QString cliExecutablePath() const;
     void cliLaunch(const QString &cliPath, const QStringList &cliArgs,

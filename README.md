@@ -54,7 +54,14 @@ The app and the DLL update themselves from this fork.
 4. In the Cloud Provider tab, choose where to keep your saves and sign in.
 5. Start Steam.
 
-To update, install the new `.flatpak` the same way, then install the bundled library again in Setup.
+New versions arrive through Flatpak updates (Discover, GNOME Software or `flatpak update`). After an update, Steam shows a notification when it starts: open CloudRedirect and install the new library in Setup.
+
+Coming from 2.9.0, remove the old app once and install the new file. Your settings stay.
+
+```bash
+flatpak uninstall --user org.cloudredirect.CloudRedirect
+flatpak install --user CloudRedirect-x86_64.flatpak
+```
 
 ### Linux without the app, and ARM64
 

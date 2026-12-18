@@ -43,6 +43,8 @@ flatpak build-bundle repo CloudRedirect-x86_64.flatpak org.cloudredirect.CloudRe
 
 Needs `flatpak-builder` and the KDE 6.10 SDK (`flatpak install --user flathub org.kde.Sdk//6.10 org.kde.Platform//6.10`). Build on a native Linux filesystem, not a Windows or network mount.
 
+Releases publish a signed Flatpak repository to GitHub Pages (`.github/workflows/flatpak-repo.yml`) and attach a bundle that updates from it. Signing needs the `FLATPAK_GPG_KEY` secret; its public key is `flatpak/cloudredirect.gpg`.
+
 ## Old 32-bit Steam
 
 Configure with `-DLINUX_32BIT=ON` and build on an old distro (glibc 2.31 or older, GCC 12 with multilib).
