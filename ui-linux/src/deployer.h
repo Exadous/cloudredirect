@@ -54,7 +54,9 @@ private:
     bool m_headcrabInstalled = false;
     bool m_launcherConfigured = false;
     bool m_launcherRepairAvailable = false;
-    QString m_launcherPath;
+    QByteArray menuEntries() const;
+    void refreshMenuIfChanged(const QByteArray &before) const;
+    QStringList m_launcherPaths;
     bool m_alreadyDeployed = false;
     bool m_installedFiles = false;
     bool m_updateAvailable = false;

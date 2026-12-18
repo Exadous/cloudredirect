@@ -10,6 +10,8 @@
 #include <QProcessEnvironment>
 #include <QSaveFile>
 #include <QCryptographicHash>
+#include <QProcess>
+#include <QStandardPaths>
 #include <unistd.h>
 
 static bool stageNativeBinary(const QString &source, QSaveFile &output,
@@ -155,7 +157,7 @@ void Deployer::checkPrerequisites()
     m_installedFiles = QFile::exists(m_soDeployPath) || QFile::exists(m_cliDeployPath);
 
     m_headcrabInstalled = false;
-    m_launcherPath.clear();
+    m_launcherPaths.clear();
     QStringList nativeLaunchers;
     QString singleLauncher;
     const QStringList steamPaths = {
@@ -180,8 +182,17 @@ void Deployer::checkPrerequisites()
         }
     }
     if (nativeLaunchers.size() == 1)
-        m_launcherPath = singleLauncher;
-    const auto launcher = SteamLauncher::inspect(m_launcherPath, m_soDeployPath);
+        m_launcherPaths.append(singleLauncher);
+    // ArmadaOS starts the arm64 client directly, not through steam.sh (which
+    // Headcrab may still have written): SLSsteam is loaded by the game mode
+    // session file, a ~/.local/bin/steam wrapper and the menu entry. Configure
+    // those too, so whichever start Steam uses loads the library.
+    const QStringList sessionFiles = SteamLauncher::sessionFiles(home, xdgConfigHome(), xdgDataHome());
+    if (!sessionFiles.isEmpty()) {
+        m_launcherPaths += sessionFiles;
+        m_headcrabInstalled = true;
+    }
+    const auto launcher = SteamLauncher::inspect(m_launcherPaths, m_soDeployPath);
     m_launcherConfigured = launcher == SteamLauncher::State::Configured;
     m_launcherRepairAvailable = m_alreadyDeployed && launcher == SteamLauncher::State::NeedsRepair;
 
@@ -323,19 +334,46 @@ bool Deployer::update()
 
 bool Deployer::configureLauncher()
 {
-    const auto state = SteamLauncher::inspect(m_launcherPath, m_soDeployPath);
+    const auto state = SteamLauncher::inspect(m_launcherPaths, m_soDeployPath);
     if (state == SteamLauncher::State::Unsupported) {
         m_launcherConfigured = false;
         m_launcherRepairAvailable = false;
         m_statusMessage = "Files installed. Automatic loading could not be verified for this Steam launcher.";
         return true;
     }
-    m_launcherConfigured = SteamLauncher::repair(m_launcherPath, m_soDeployPath);
+    const QByteArray menuBefore = menuEntries();
+    m_launcherConfigured = SteamLauncher::repair(m_launcherPaths, m_soDeployPath);
+    refreshMenuIfChanged(menuBefore);
     m_launcherRepairAvailable = !m_launcherConfigured;
     m_statusMessage = m_launcherConfigured
         ? "Steam launcher configured. Restart Steam to load CloudRedirect."
         : "Files installed, but the Steam launcher could not be updated. Check its directory and retry.";
     return m_launcherConfigured;
+}
+
+// Menu entries among the start files, and their contents, to tell later
+// whether an edit changed one.
+QByteArray Deployer::menuEntries() const
+{
+    QByteArray all;
+    for (const QString &path : m_launcherPaths) {
+        if (!path.endsWith(QStringLiteral(".desktop")))
+            continue;
+        QFile f(path);
+        all += path.toUtf8() + '\0' + (f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray()) + '\0';
+    }
+    return all;
+}
+
+// Plasma caches menu entries; rebuild the cache after editing steam.desktop.
+void Deployer::refreshMenuIfChanged(const QByteArray &before) const
+{
+    if (before.isEmpty() || menuEntries() == before)
+        return;
+    if (QFile::exists("/.flatpak-info"))
+        QProcess::startDetached("flatpak-spawn", {"--host", "kbuildsycoca6", "--noincremental"});
+    else if (!QStandardPaths::findExecutable("kbuildsycoca6").isEmpty())
+        QProcess::startDetached("kbuildsycoca6", {"--noincremental"});
 }
 
 bool Deployer::repairLauncher()
@@ -351,7 +389,10 @@ bool Deployer::repairLauncher()
 
 bool Deployer::undeploy()
 {
-    if (!SteamLauncher::remove(m_launcherPath, m_soDeployPath)) {
+    const QByteArray menuBefore = menuEntries();
+    const bool removed = SteamLauncher::remove(m_launcherPaths, m_soDeployPath);
+    refreshMenuIfChanged(menuBefore);
+    if (!removed) {
         m_statusMessage = "The managed Steam launcher change could not be removed.";
         emit statusMessageChanged();
         return false;

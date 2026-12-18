@@ -28,8 +28,8 @@ finish-args:
   - --talk-name=org.freedesktop.Flatpak
 
 modules:
-  # Stage the Steam-compatible x86-64 library and matching CLI with
-  # scripts/stage-flatpak.sh before invoking flatpak-builder.
+  # Stage the Steam-compatible library and matching CLI for the build's
+  # architecture with scripts/stage-flatpak.sh before invoking flatpak-builder.
   - name: cloud-redirect-native
     buildsystem: simple
     build-commands:
@@ -62,7 +62,7 @@ modules:
         cat > /app/bin/cloud-redirect-ui-wrapper <<'EOF'
         #!/bin/bash
         # Path to bundled native binary for the deployer
-        # x86-64 library deployed to ~/.local/share/CloudRedirect/
+        # Library (x86-64 or arm64, as built) deployed to ~/.local/share/CloudRedirect/
         export CR_BUNDLED_SO="/app/share/cloud_redirect/cloud_redirect.so"
         # Matching CLI deployed alongside the library.
         export CR_BUNDLED_CLI="/app/share/cloud_redirect/cloud_redirect_cli"

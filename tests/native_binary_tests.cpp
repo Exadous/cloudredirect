@@ -20,7 +20,7 @@ int main() {
             data[4] = wordSize == 64 ? 2 : 1;
             data[5] = 1;
             data[6] = 1;
-            data[18] = machine;
+            data[18] = static_cast<char>(machine);
         }
         const QString path = directory.filePath(name);
         QFile file(path);
@@ -34,7 +34,13 @@ int main() {
     require(NativeBinary::compatible(x86, x86));
     require(!NativeBinary::compatible(x64, x86));
     require(!NativeBinary::compatible(x86, x64));
-    require(NativeBinary::architecture(writeHeader("arm", 64, 183, 64)) == 0);
+    const auto arm = writeHeader("arm", 64, 183, 64);
+    require(NativeBinary::architecture(arm) == NativeBinary::Arm64);
+    require(NativeBinary::compatible(arm, arm));
+    require(!NativeBinary::compatible(arm, x64));
+    require(!NativeBinary::compatible(x64, arm));
+    require(NativeBinary::architecture(writeHeader("arm32", 32, 40, 52)) == 0);
+    require(NativeBinary::architecture(writeHeader("arm-truncated", 64, 183, 52)) == 0);
     require(NativeBinary::architecture(writeHeader("truncated", 64, 62, 52)) == 0);
     require(!NativeBinary::compatible(directory.filePath("missing"), x64));
     std::puts("Native binary architecture checks passed");

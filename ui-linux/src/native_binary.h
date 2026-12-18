@@ -5,7 +5,12 @@
 
 namespace NativeBinary {
 
-// Return the x86 word size only for a complete, little-endian ELF header.
+// Values returned by architecture(); 0 means unknown or unsupported.
+constexpr int X86 = 32;
+constexpr int X86_64 = 64;
+constexpr int Arm64 = 183;  // ELF machine EM_AARCH64
+
+// Identify a complete, little-endian ELF header of a Steam client architecture.
 inline int architecture(const QString &path)
 {
     QFile file(path);
@@ -18,9 +23,11 @@ inline int architecture(const QString &path)
     const auto machine = static_cast<unsigned char>(header[18]) |
                          (static_cast<unsigned char>(header[19]) << 8);
     if (header[4] == 1 && machine == 3)
-        return 32;
+        return X86;
     if (header.size() == 64 && header[4] == 2 && machine == 62)
-        return 64;
+        return X86_64;
+    if (header.size() == 64 && header[4] == 2 && machine == 183)
+        return Arm64;
     return 0;
 }
 
