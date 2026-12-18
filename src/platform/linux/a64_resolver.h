@@ -316,6 +316,69 @@ inline uintptr_t FindKeyFromWrapper(const std::vector<Range>& ranges, uintptr_t 
     return InRange(ranges, target, 4, true, false) ? target : 0;
 }
 
+// Slot an entry loads through its first ADRP: ADRP Xd, page / LDR Xd, [Xd, #imm].
+// KeyValues lookups open by reading the same counter this way.
+inline uintptr_t FirstPageLoad(const std::vector<Range>& ranges, uintptr_t fn, size_t window) {
+    if (!InRange(ranges, fn, window, true, false))
+        return 0;
+    for (uintptr_t p = fn; p < fn + window; p += 4) {
+        const uint32_t w = Word(p);
+        if ((w & 0x9f000000u) != 0x90000000u)  // ADRP
+            continue;
+        const unsigned rd = w & 31;
+        const uint64_t imm = (((w >> 5) & 0x7ffffu) << 2) | ((w >> 29) & 3u);
+        const uintptr_t page = (p & ~uintptr_t(0xfff)) + static_cast<uintptr_t>(SignExtend(imm, 21) * 4096);
+        for (uintptr_t q = p + 4; q < fn + window; q += 4) {
+            const uint32_t l = Word(q);
+            if ((l & 0xffc00000u) == 0xf9400000u && ((l >> 5) & 31u) == rd && (l & 31u) == rd)
+                return page + ((l >> 10) & 0xfffu) * 8;
+        }
+        return 0;
+    }
+    return 0;
+}
+
+inline bool HasWord(uintptr_t fn, size_t window, uint32_t value, uint32_t mask = ~0u) {
+    for (uintptr_t p = fn; p < fn + window; p += 4)
+        if ((Word(p) & mask) == value)
+            return true;
+    return false;
+}
+
+static constexpr uint32_t kMovW1Slash = 0x528005e1;  // mov w1, #'/'
+static constexpr uint32_t kAndW2Byte = 0x12001c40;   // and wN, w2, #0xff (keeps the create flag)
+static constexpr uint32_t kAndW2ByteMask = 0xffffffe0;
+
+// Newer clients: ReadConfigU64 calls a find-only lookup (no create flag),
+// usually through a `b` thunk, instead of the FindKey wrapper. FindKey is the
+// one function that opens with `sub sp, sp, #imm`, loads the lookup's counter,
+// keeps the create flag and splits the key path on '/'.
+inline uintptr_t FindKeyFromLookup(const std::vector<Range>& ranges, uintptr_t call) {
+    if (!InRange(ranges, call, 4, true, false))
+        return 0;
+    const uintptr_t lookup = IsB(Word(call)) ? BranchTarget(call, Word(call)) : call;
+    const uintptr_t counter = FirstPageLoad(ranges, lookup, 0x20);
+    if (!counter || !InRange(ranges, lookup, 0x100, true, false) ||
+        !HasWord(lookup, 0x100, kMovW1Slash) || HasWord(lookup, 0x40, kAndW2Byte, kAndW2ByteMask))
+        return 0;
+    uintptr_t found = 0;
+    for (const auto& r : ranges) {
+        if (!r.executable)
+            continue;
+        for (uintptr_t p = (r.begin + 3) & ~uintptr_t(3); p + 0x100 <= r.end; p += 4) {
+            if ((Word(p) & 0xff8003ffu) != 0xd10003ffu || p == lookup)  // sub sp, sp, #imm
+                continue;
+            if (FirstPageLoad(ranges, p, 0x20) != counter || !HasWord(p, 0x40, kAndW2Byte, kAndW2ByteMask) ||
+                !HasWord(p, 0x100, kMovW1Slash))
+                continue;
+            if (found)
+                return 0;
+            found = p;
+        }
+    }
+    return found;
+}
+
 // --- Live playtime writer ----------------------------------------------------
 
 struct PlaytimeWriter {
@@ -452,7 +515,8 @@ inline bool Resolve(const std::vector<Range>& ranges, LinuxKv64::Addresses& out)
         return false;
 
     // ReadConfigU64 walks the per-app tree: ldr wN,[x0,#root] ... ldr xM,[x0,#nodes]
-    // with 32-byte nodes (sbfiz #5), then calls GetSection and the FindKey wrapper.
+    // with 32-byte nodes (sbfiz #5), then calls GetSection and the FindKey wrapper
+    // (older clients) or a find-only lookup (newer clients).
     uint32_t root = 0, nodes = 0;
     bool stride32 = false;
     uintptr_t section = 0, findKey = 0;
@@ -470,8 +534,11 @@ inline bool Resolve(const std::vector<Range>& ranges, LinuxKv64::Addresses& out)
                 continue;
             if (!section && (Word(target) & 0xff8003ffu) == 0x7100003fu)  // cmp w1, #imm
                 section = target;
-            else if (!findKey)
+            else if (!findKey) {
                 findKey = FindKeyFromWrapper(ranges, target);
+                if (!findKey)
+                    findKey = FindKeyFromLookup(ranges, target);
+            }
         }
         if (Word(p) == 0xd65f03c0 && section && findKey)
             break;
