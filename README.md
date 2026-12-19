@@ -28,7 +28,7 @@ Where your saves can go:
 | Linux x86-64 | 64-bit Steam | `CloudRedirect-x86_64.flatpak` (app), or `cloud_redirect.so`, `cloud_redirect_cli` |
 | Linux ARM64 (handhelds) | Native arm64 Steam | `CloudRedirect-aarch64.flatpak` (app), or `cloud_redirect-arm64.so`, `cloud_redirect_cli-arm64` |
 
-Tested with Steam client 1797451042. A Steam update can break CloudRedirect until a fix is released here.
+Tested with Steam client `1797451042`. A Steam update can break CloudRedirect until a fix is released here.
 
 ## Install
 
