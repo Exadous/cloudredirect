@@ -88,6 +88,15 @@ bool stripManagedBlock(Launcher &launcher, const QString &library)
     return true;
 }
 
+constexpr auto handExport = "export LD_PRELOAD=\"$HOME/.local/share/CloudRedirect/cloud_redirect.so\"";
+
+// Headcrab's CloudRedirect wrapper quotes the variable, the normal one doesn't.
+bool isExport(const QByteArray &line, const QByteArray &name, const QByteArray &variable)
+{
+    const QByteArray start = "echo \"Loaded " + name + "\" & export ";
+    return line == start + variable + " &> /dev/null" || line == start + '"' + variable + "\" &> /dev/null";
+}
+
 Launcher readHeadcrabWrapper(const QString &path, const QString &library)
 {
     Launcher launcher;
@@ -102,10 +111,8 @@ Launcher readHeadcrabWrapper(const QString &path, const QString &library)
         return launcher;
 
     constexpr auto legacyDefinition = "INJECT_CR=\"LD_PRELOAD=$HOME/.local/share/CloudRedirect/cloud_redirect.so\"";
-    constexpr auto legacyExport = "echo \"Loaded CloudRedirect\" & export $INJECT_CR &> /dev/null";
-    constexpr auto auditExport = "echo \"Loaded SLSsteam\" & export $INJECT_SLS &> /dev/null";
     qsizetype anchor = -1, legacyLine = -1;
-    int definitions = 0;
+    int definitions = 0, handLines = 0;
     for (qsizetype i = 0; i < lines.size(); ++i) {
         const QByteArray line = lines[i].trimmed();
         if (line == "source $STEAM_CLIENT \"$@\" &> /dev/null" ||
@@ -114,15 +121,23 @@ Launcher readHeadcrabWrapper(const QString &path, const QString &library)
             anchor = i;
         } else if (line == legacyDefinition) {
             ++definitions;
-        } else if (line == legacyExport && legacyLine < 0) {
+        } else if (isExport(line, "CloudRedirect", "$INJECT_CR") && legacyLine < 0) {
             legacyLine = i;
+        } else if (line == handExport && anchor < 0) {
+            ++handLines;
         } else if (line.contains("LD_PRELOAD") || line.contains("INJECT_CR") ||
                    line.contains("cloud_redirect.so")) {
             return launcher;
         }
     }
+    // A line added by hand already loads the library.
+    if (handLines > 0) {
+        if (handLines == 1 && anchor >= 0 && legacyLine < 0 && !launcher.managed)
+            launcher.headcrabConfigured = library == realHomePath() + "/.local/share/CloudRedirect/cloud_redirect.so";
+        return launcher;
+    }
     const qsizetype audit = legacyLine >= 0 ? anchor - 2 : anchor - 1;
-    if (audit < 0 || lines[audit].trimmed() != auditExport ||
+    if (audit < 0 || !isExport(lines[audit].trimmed(), "SLSsteam", "$INJECT_SLS") ||
         (legacyLine >= 0 ? definitions != 1 || legacyLine != anchor - 1 : definitions != 0))
         return launcher;
 
@@ -164,7 +179,6 @@ Launcher readShellExport(const QString &path, const QString &library)
         return launcher;
 
     auto lines = launcher.original.split('\n');
-    const QByteArray legacy = "export LD_PRELOAD=\"$HOME/.local/share/CloudRedirect/cloud_redirect.so\"";
     qsizetype audit = -1;
     int legacyLines = 0;
     for (qsizetype i = 0; i < lines.size(); ++i) {
@@ -172,7 +186,7 @@ Launcher readShellExport(const QString &path, const QString &library)
         if (line == slsAuditExports[0] || line == slsAuditExports[1]) {
             if (audit >= 0) return launcher;
             audit = i;
-        } else if (line == legacy) {
+        } else if (line == handExport) {
             ++legacyLines;
         } else if (line.contains("LD_PRELOAD") || line.contains("cloud_redirect.so")) {
             return launcher;

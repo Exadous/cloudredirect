@@ -187,7 +187,19 @@ void Deployer::checkPrerequisites()
     // Headcrab may still have written): SLSsteam is loaded by the game mode
     // session file, a ~/.local/bin/steam wrapper and the menu entry. Configure
     // those too, so whichever start Steam uses loads the library.
-    const QStringList sessionFiles = SteamLauncher::sessionFiles(home, xdgConfigHome(), xdgDataHome());
+    QStringList sessionFiles = SteamLauncher::sessionFiles(home, xdgConfigHome(), xdgDataHome());
+    // Files we don't recognize must not block the ones Steam starts from: on
+    // x86-64 that is steam.sh, not the menu entry from SLSsteam's own installer;
+    // on ArmadaOS the session files, not Valve's steam.sh.
+    const auto unrecognized = [this](const QString &path) {
+        QFile f(path);
+        return SteamLauncher::inspect(path, m_soDeployPath) == SteamLauncher::State::Unsupported &&
+            f.open(QIODevice::ReadOnly) && !f.readAll().contains("cloud_redirect.so");
+    };
+    if (NativeBinary::architecture(slsDir + "/SLSsteam.so") != NativeBinary::Arm64)
+        sessionFiles.removeIf(unrecognized);
+    else if (!sessionFiles.isEmpty())
+        m_launcherPaths.removeIf(unrecognized);
     if (!sessionFiles.isEmpty()) {
         m_launcherPaths += sessionFiles;
         m_headcrabInstalled = true;

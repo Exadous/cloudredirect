@@ -147,6 +147,17 @@ int main(int argc, char **argv)
     CHECK(readFile(steamSh) == steamShText);
     CHECK(!QFile::exists(installed));
 
+    // Valve's own steam.sh is not used here, so it does not block the setup.
+    const QByteArray valveSh = "#!/usr/bin/env bash\nexport LD_PRELOAD=\nexec steam\n";
+    CHECK(writeFile(steamSh, valveSh));
+    deployer.checkPrerequisites();
+    CHECK(deployer.deploy());
+    CHECK(deployer.launcherConfigured());
+    CHECK(readFile(session) == sessionDone && readFile(entry) == entryDone && readFile(steamSh) == valveSh);
+    CHECK(deployer.undeploy());
+    CHECK(readFile(session) == sessionText && readFile(steamSh) == valveSh);
+    CHECK(writeFile(steamSh, steamShText));
+
     // Lines added by hand earlier count as configured and are left alone.
     const QByteArray handSession = sessionText + "export LD_PRELOAD=\"$HOME/.local/share/CloudRedirect/cloud_redirect.so\"\n";
     CHECK(writeFile(session, handSession));
