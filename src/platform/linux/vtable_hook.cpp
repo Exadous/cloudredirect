@@ -566,14 +566,15 @@ static bool IsLikelyAppCloudEnabledSlot(void** vtable, size_t slotIndex, uintptr
     return treeOffset > 0 && treeOffset < 0x4000 && (treeOffset & 3) == 0;
 #elif defined(__aarch64__)
     // BIsAppCloudEnabled(uint32 appId), AAPCS64: this in x0, appId in w1.
-    //   stp x29, x30, [sp, #-0x40]! ; mov x29, sp ; stp x19, x20, [sp, #0x10]
+    //   stp x29, x30, [sp, #-frame]! ; mov x29, sp ; stp x19, x20, [sp, #0x10]
     //   mov x20, x0 ; mov w19, w1 ; cbz w1, <none>
     //   ldr w2, [x20, #tree] ; cmn w2, #1      (per-app override tree root)
-    // The tree offset is not pinned, like the x86-64 check (0x300 in 1792618285).
+    // Not pinned: the tree offset, like the x86-64 check (0x300 in 1792618285), and
+    // the frame size (0x40 in 1792618285, 0x30 in 1797451042).
     static constexpr uint32_t words[] = {
-        0xa9bc7bfd, 0x910003fd, 0xa90153f3, 0xaa0003f4, 0x2a0103f3, 0x34000001, 0xb9400282, 0x3100045f};
+        0xa9a07bfd, 0x910003fd, 0xa90153f3, 0xaa0003f4, 0x2a0103f3, 0x34000001, 0xb9400282, 0x3100045f};
     static constexpr uint32_t masks[] = {
-        0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff, 0xff00001f, 0xffc003ff, 0xffffffff};
+        0xffe07fff, 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff, 0xff00001f, 0xffc003ff, 0xffffffff};
     uint32_t w[8];
     memcpy(w, p, sizeof(w));
     // SLSsteam may own a 16-byte entry detour: ldr x16|x17, #8 ; br|ret same ;

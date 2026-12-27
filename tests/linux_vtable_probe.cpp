@@ -52,6 +52,20 @@ int main(int argc, char **argv) {
     memcpy(tables + 11, tables, 11 * sizeof(uintptr_t));
     if (FindTransportTable(typeinfo, begin, sizeof(tables)))
         return 12;
+#if defined(__aarch64__)
+    // The method entry of 1792618285, then of 1797451042 and 1797911173.
+    uint32_t entries[][8] = {
+        {0xa9bc7bfd, 0x910003fd, 0xa90153f3, 0xaa0003f4, 0x2a0103f3, 0x340005c1, 0xb9430282, 0x3100045f},
+        {0xa9bd7bfd, 0x910003fd, 0xa90153f3, 0xaa0003f4, 0x2a0103f3, 0x34000561, 0xb9430282, 0x3100045f}};
+    for (auto &entry : entries) {
+        void *slots[1] = {entry};
+        if (!IsLikelyAppCloudEnabledSlot(slots, 0, 0, UINTPTR_MAX))
+            return 14;
+        entry[0] ^= 1u << 10; // another register pair
+        if (IsLikelyAppCloudEnabledSlot(slots, 0, 0, UINTPTR_MAX))
+            return 15;
+    }
+#endif
     if (argc == 1)
         return 0;
 
