@@ -178,6 +178,62 @@ int main(int argc, char **argv)
     CHECK(readFile(launcher) == legacy);
     CHECK(deployer.undeploy());
 
+    // Headcrab's CloudRedirect wrapper also exists with quoted variables.
+    auto quoted = legacy;
+    quoted.replace("export $INJECT_SLS", "export \"$INJECT_SLS\"").replace("export $INJECT_CR", "export \"$INJECT_CR\"")
+        .replace("source $STEAM_CLIENT", "source \"$STEAM_CLIENT\"");
+    CHECK(writeFile(launcher, quoted));
+    CHECK(deployer.deploy());
+    CHECK(deployer.launcherConfigured() && readFile(launcher) == quoted);
+    CHECK(launch("", {}));
+    CHECK(readFile(result) == installed.toUtf8() + "\n" + audit + "\n");
+    CHECK(deployer.undeploy());
+
+    // The same export added by hand counts as configured and is left alone.
+    auto byHand = wrapper;
+    byHand.replace("    source ", "    export LD_PRELOAD=\"$HOME/.local/share/CloudRedirect/cloud_redirect.so\"\n    source ");
+    CHECK(writeFile(launcher, byHand));
+    CHECK(deployer.deploy());
+    CHECK(deployer.launcherConfigured() && !deployer.launcherRepairAvailable());
+    CHECK(readFile(launcher) == byHand);
+    CHECK(launch("", {}));
+    CHECK(readFile(result) == installed.toUtf8() + "\n" + audit + "\n");
+    CHECK(deployer.undeploy());
+    CHECK(readFile(launcher) == byHand);
+    // After Steam has started, the line has no effect.
+    auto tooLate = wrapper;
+    tooLate.replace("}\nGameLauncher", "    export LD_PRELOAD=\"$HOME/.local/share/CloudRedirect/cloud_redirect.so\"\n}\nGameLauncher");
+    CHECK(writeFile(launcher, tooLate));
+    deployer.checkPrerequisites();
+    CHECK(!deployer.launcherConfigured());
+
+    // SLSsteam's installer copies the system menu entry and adds a quoted
+    // LD_AUDIT to every Exec line. It starts steam.sh, so it is left alone.
+    const QString menuEntry = data + "/applications/steam.desktop";
+    const QByteArray menuText =
+        "[Desktop Entry]\nName=Steam\n"
+        "Exec=env LD_AUDIT=\"" + audit + "\" /usr/bin/steam %U\n"
+        "[Desktop Action Store]\nName=Store\n"
+        "Exec=env LD_AUDIT=\"" + audit + "\" /usr/bin/steam steam://store\n";
+    CHECK(QDir().mkpath(data + "/applications"));
+    CHECK(writeFile(menuEntry, menuText));
+    CHECK(writeFile(launcher, wrapper));
+    CHECK(deployer.deploy());
+    CHECK(deployer.launcherConfigured() && readFile(launcher) == repaired);
+    CHECK(writeFile(launcher, wrapper));
+    deployer.checkPrerequisites();
+    CHECK(deployer.launcherRepairAvailable() && deployer.repairLauncher());
+    CHECK(readFile(launcher) == repaired && readFile(menuEntry) == menuText);
+    CHECK(deployer.undeploy());
+    CHECK(readFile(launcher) == wrapper && readFile(menuEntry) == menuText);
+    // It does not stand in for Headcrab's steam.sh.
+    CHECK(writeFile(launcher, "#!/usr/bin/env bash\n"));
+    deployer.checkPrerequisites();
+    CHECK(!deployer.headcrabInstalled());
+    CHECK(QFile::remove(menuEntry));
+    CHECK(writeFile(launcher, wrapper));
+    deployer.checkPrerequisites();
+
     auto unknown = wrapper;
     unknown.replace("    source ", "    export LD_PRELOAD=custom.so\n    source ");
     CHECK(writeFile(launcher, unknown));
