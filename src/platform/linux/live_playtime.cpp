@@ -6,6 +6,7 @@
 #include "log.h"
 #include "memory_protection.h"
 #include "protobuf.h"
+#include "user_frame_hook.h"
 #include "vtable_hook.h"
 
 #include <atomic>
@@ -52,6 +53,7 @@ using WriterFn64 = uint32_t(*)(void* user, void** games, int count);
 
 static WriterFn64 g_writer64 = nullptr;
 static uintptr_t g_scBase = 0;
+static void** g_baseUserVtable = nullptr;
 static size_t g_scSize = 0;
 static std::atomic<uintptr_t> g_user64{0};
 static std::atomic<bool> g_userScanDone{false};
@@ -164,14 +166,17 @@ bool Resolve(uintptr_t base, size_t size, ParseFromArrayFn) {
 #endif
 
     g_writer64 = reinterpret_cast<WriterFn64>(const_cast<uint8_t*>(writer));
+    g_baseUserVtable = VtableHook::FindVtableByRTTIName("9CBaseUser", g_scBase, g_scSize);
     LOG("[Stats] LivePlaytime: SetAppLastPlayedTime @ +0x%zx, writer @ +0x%zx",
         (size_t)((uintptr_t)setter - g_scBase), (size_t)((uintptr_t)writer - g_scBase));
     return true;
 }
 
-// No detour on x86-64: CUser comes from NoteTransport().
+// No detour on 64-bit clients: CUser comes from NoteTransport().
 bool InstallUserCapture() { return g_writer64 != nullptr; }
-bool RemoveUserCapture() { return true; }
+bool RemoveUserCapture() { return UserFrameHook::Remove(); }
+
+static void ApplyQueued();
 
 void NoteTransport(void* transport) {
     if (!g_writer64 || !transport) return;
@@ -189,6 +194,8 @@ void NoteTransport(void* transport) {
         if (memcmp(name, kName, sizeof(kName)) != 0) continue;
         g_user64.store(obj, std::memory_order_release);
         LOG("[Stats] LivePlaytime: CUser at transport-0x%zx", (size_t)k);
+        UserFrameHook::Install(reinterpret_cast<void*>(obj), reinterpret_cast<void**>(vt),
+                               g_baseUserVtable, &ApplyQueued);
         return;
     }
     LOG("[Stats] LivePlaytime: no CUser found behind the service transport -- live push disabled");
@@ -319,7 +326,7 @@ void Queue(const std::vector<uint8_t>& respBody) {
     g_queue64.push(respBody);
 }
 
-void DrainOnNetThread() {
+static void ApplyQueued() {
     if (!Ready()) return;
     std::vector<std::vector<uint8_t>> batch;
     {
@@ -331,6 +338,12 @@ void DrainOnNetThread() {
     }
     for (auto& body : batch)
         Apply(body);
+}
+
+// An idle Steam sends nothing for minutes, so the frame hook delivers. Without
+// it, updates wait for Steam's next service request as before.
+void DrainOnNetThread() {
+    if (!UserFrameHook::Active()) ApplyQueued();
 }
 #else
 void NoteTransport(void*) {}

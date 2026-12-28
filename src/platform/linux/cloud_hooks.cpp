@@ -1147,9 +1147,14 @@ bool CloudHooks::BeginShutdown(bool drainPendingPlaytime) {
     // backoff; Steam's exit waits for the joins below.
     CloudProviderStop::Request();
     bool removed = GamesPlayedHook::Remove();
+#if CR_LINUX_LP64
+    // Steam has already torn down CUser here; the next start shows the playtime.
+    (void)drainPendingPlaytime;
+#else
     if (drainPendingPlaytime && g_statsSyncEnabled.load(std::memory_order_relaxed)) {
         LivePlaytime::DrainOnNetThread();
     }
+#endif
     removed = LivePlaytime::RemoveUserCapture() && removed;
     for (int i = 0; i < 300 && g_hookRefCount.load(std::memory_order_acquire) > 0; ++i)
         usleep(10000); // 10ms, up to 3s total

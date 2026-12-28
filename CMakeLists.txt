@@ -159,6 +159,7 @@ else()
         src/platform/linux/stats_hooks.cpp
         src/platform/linux/gamesplayed_hook.cpp
         src/platform/linux/live_playtime.cpp
+        src/platform/linux/user_frame_hook.cpp
         src/platform/linux/http_transport_linux.cpp
         src/platform/linux/token_store_linux.cpp
         src/platform/linux/log.cpp
@@ -620,6 +621,15 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SIZEOF_VOID_P EQUAL 8
     target_compile_options(linux_kv_tree_tests PRIVATE -ffunction-sections -fdata-sections)
     target_link_options(linux_kv_tree_tests PRIVATE -Wl,--gc-sections)
     add_test(NAME linux_kv_tree_tests COMMAND linux_kv_tree_tests)
+
+    add_executable(linux_user_frame_hook_tests tests/linux_user_frame_hook_tests.cpp
+        src/platform/linux/user_frame_hook.cpp src/platform/linux/vtable_hook.cpp src/platform/linux/log.cpp)
+    target_include_directories(linux_user_frame_hook_tests PRIVATE src/common src/platform/linux)
+    target_compile_definitions(linux_user_frame_hook_tests PRIVATE CR_RELEASE_VERSION="${CR_RELEASE_VERSION}")
+    target_compile_options(linux_user_frame_hook_tests PRIVATE -ffunction-sections -fdata-sections)
+    target_link_options(linux_user_frame_hook_tests PRIVATE -Wl,--gc-sections)
+    target_link_libraries(linux_user_frame_hook_tests PRIVATE dl pthread)
+    add_test(NAME linux_user_frame_hook_tests COMMAND linux_user_frame_hook_tests)
 
     foreach(test IN ITEMS linux64_protobuf_abi_tests linux64_steam_protobuf_smoke)
         add_executable(${test} tests/${test}.cpp)
