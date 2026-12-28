@@ -102,6 +102,7 @@ static void WriteAppStats(uint32_t appId, const AppStats& stats, bool pushCloud,
 
 // allowShrink: migration repair can lower double-counted buckets.
 static void RecomputePlaytimeTotals(PlaytimeData& pt, bool allowShrink = false);
+static void PublishImportedPlaytime(PlaytimeData& pt, uint32_t steamMinutes);
 static bool EndSessionLocked(uint32_t appId);
 static AppStats& GetOrCreateLocked(uint32_t appId);
 static std::mutex& g_pushInFlightMutex = *new std::mutex();
@@ -423,7 +424,10 @@ static uint32_t Crc32(const uint8_t* data, size_t len) {
 }
 
 // Seed playtime from localconfig.vdf (catches sessions without CR loaded).
-static void ReconcileLocalConfig(const std::string& cloudRoot, const std::string& steamPath) {
+// cloudKnown: the cloud blob was read, so other devices' minutes are known and
+// what is left over in localconfig.vdf can be published as this device's import.
+static void ReconcileLocalConfig(const std::string& cloudRoot, const std::string& steamPath,
+                                 bool cloudKnown) {
     std::error_code ec;
     fs::path userdataDir = fs::path(steamPath) / "userdata";
     if (!fs::exists(userdataDir, ec)) return;
@@ -554,6 +558,7 @@ static void ReconcileLocalConfig(const std::string& cloudRoot, const std::string
                     // playtime. Don't leave (or create) an empty synthetic bucket.
                     stats.playtime.perDevice.erase(kMigratedBucket);
                 }
+                if (cloudKnown) PublishImportedPlaytime(stats.playtime, vdfPlaytime);
                 // Only a floor while we have no day buckets of our own. Steam
                 // leaves Playtime2wks at 0 for namespace apps (its server never
                 // sees them), so this is a no-op there -- and once day tracking
@@ -1043,6 +1048,12 @@ static bool ParseAppStatsJson(const std::string& content, AppStats& out) {
                 out.playtime.perDevice[dev] = dp;
             }
         }
+        const auto& imported = pt["imported"];
+        if (imported.type == Json::Type::Object) {
+            out.playtime.imported.windows = (uint32_t)imported["windows"].integer();
+            out.playtime.imported.mac     = (uint32_t)imported["mac"].integer();
+            out.playtime.imported.lin     = (uint32_t)imported["linux"].integer();
+        }
         // Empty perDevice with real platform totals (legacy blob or off-playtime
         // push): shim totals into synthetic legacy buckets so they aren't zeroed.
         if (out.playtime.perDevice.empty()) {
@@ -1123,6 +1134,14 @@ static std::string BuildAppStatsJson(const AppStats& stats) {
         perDev.objVal[dev] = std::move(d);
     }
     pt.objVal["per_device"] = std::move(perDev);
+    const DevicePlaytime& ip = stats.playtime.imported;
+    if (ip.windows || ip.mac || ip.lin) {
+        Json::Value imported = Json::Object();
+        imported.objVal["windows"] = Json::Number(ip.windows);
+        imported.objVal["mac"] = Json::Number(ip.mac);
+        imported.objVal["linux"] = Json::Number(ip.lin);
+        pt.objVal["imported"] = std::move(imported);
+    }
     root.objVal["playtime"] = std::move(pt);
 
     return Json::Stringify(root);
@@ -1183,8 +1202,50 @@ static uint32_t PruneAndSumRecentDays(PlaytimeData& pt) {
     return total > 0xFFFFFFFFull ? 0xFFFFFFFFu : (uint32_t)total;
 }
 
+static bool IsSyntheticKey(const std::string& key);
+
+// Publish what Steam shows here beyond the minutes real devices recorded. Never
+// lowered: another device's new session is recorded before Steam here shows it,
+// and would otherwise be taken out of our import.
+static void PublishImportedPlaytime(PlaytimeData& pt, uint32_t steamMinutes) {
+    uint64_t recorded = 0;
+    for (const auto& [dev, dp] : pt.perDevice)
+        if (!IsSyntheticKey(dev)) recorded += (uint64_t)dp.windows + dp.mac + dp.lin;
+    if (steamMinutes <= recorded) return;
+    const uint32_t minutes = (uint32_t)(steamMinutes - recorded);
+#ifdef _WIN32
+    pt.imported.windows = (std::max)(pt.imported.windows, minutes);
+#elif defined(__APPLE__)
+    pt.imported.mac = (std::max)(pt.imported.mac, minutes);
+#else
+    pt.imported.lin = (std::max)(pt.imported.lin, minutes);
+#endif
+}
+
+// Raise our own import to the largest one any device published. Never adds two
+// imports together: both can contain the same minutes.
+static void ApplyImportedPlaytime(PlaytimeData& pt) {
+    DevicePlaytime& ip = pt.imported;
+    ip.windows = (std::min)(ip.windows, kMaxPlausiblePlaytimeMinutes);
+    ip.mac     = (std::min)(ip.mac,     kMaxPlausiblePlaytimeMinutes);
+    ip.lin     = (std::min)(ip.lin,     kMaxPlausiblePlaytimeMinutes);
+    const uint32_t largest = (std::max)({ip.windows, ip.mac, ip.lin});
+
+    uint64_t have = 0;
+    for (const auto& [dev, dp] : pt.perDevice)
+        if (IsSyntheticKey(dev)) have += (uint64_t)dp.windows + dp.mac + dp.lin;
+    if (have >= largest) return;
+
+    const uint32_t missing = (uint32_t)(largest - have);
+    DevicePlaytime& bucket = pt.perDevice["__migrated_localconfig"];
+    if (ip.lin == largest)          bucket.lin += missing;
+    else if (ip.windows == largest) bucket.windows += missing;
+    else                            bucket.mac += missing;
+}
+
 // Recompute the derived totals from the authoritative per-device sub-totals.
 static void RecomputePlaytimeTotals(PlaytimeData& pt, bool allowShrink) {
+    ApplyImportedPlaytime(pt);
     // Clamp each per-device platform bucket to a physically plausible ceiling so
     // one corrupt sub-total cannot inflate the aggregate. This mutates perDevice
     // (the merge source of truth) so the cap also survives the next round-trip.
@@ -1327,6 +1388,10 @@ static void MergePlaytime(PlaytimeData& dst, const PlaytimeData& src) {
         ddp.mac     = (std::max)(ddp.mac,     eff.mac);
         ddp.lin     = (std::max)(ddp.lin,     eff.lin);
     }
+
+    dst.imported.windows = (std::max)(dst.imported.windows, src.imported.windows);
+    dst.imported.mac     = (std::max)(dst.imported.mac,     src.imported.mac);
+    dst.imported.lin     = (std::max)(dst.imported.lin,     src.imported.lin);
 
     // Legacy floor only while neither side has day buckets; once one does,
     // RecomputePlaytimeTotals derives the value and a max here would pin it high
@@ -2034,7 +2099,7 @@ static bool SeedAppsImpl(const std::vector<uint32_t>& appIds, const std::atomic<
     }
     // One network read for the whole account, not one per app. GetOrCreate then
     // reads each app's entry from the cached blob (no further network).
-    RefreshCloudBlobCache();
+    const bool cloudKnown = RefreshCloudBlobCache();
     if (SeedStopping(stopping)) return false;
     // Recover stats stranded under the old per-app cloud layout.
     MigrateLegacyBlobs(appIds, stopping);
@@ -2053,7 +2118,7 @@ static bool SeedAppsImpl(const std::vector<uint32_t>& appIds, const std::atomic<
     // (RefreshCloudBlobCache replaces the per-app map).
     {
         std::lock_guard<std::mutex> lock(g_mutex);
-        ReconcileLocalConfig(g_cloudRoot, g_steamPath);
+        ReconcileLocalConfig(g_cloudRoot, g_steamPath, cloudKnown);
     }
     // Write .bin files for SLSsteam's NO_CONNECTION fallback — only when
     // achievement sync is on (the .bin carries achievement state, not playtime).

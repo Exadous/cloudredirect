@@ -75,6 +75,12 @@ struct PlaytimeData {
     // Per-device sub-totals keyed by hostname (merge source of truth).
     std::map<std::string, DevicePlaytime> perDevice;
 
+    // Minutes Steam had that no device bucket accounts for, such as time played
+    // before CloudRedirect, per platform it was found on. Shared by all devices
+    // and only grows. The platforms can hold the same minutes, so only the
+    // largest one counts, never the sum.
+    DevicePlaytime imported;
+
     // True once any device bucket carries day tracking (parsed from a blob that
     // had it, or accrued locally). Gates the derived two-week total: without it
     // the value must keep its legacy max-merge, with it the value must be free
