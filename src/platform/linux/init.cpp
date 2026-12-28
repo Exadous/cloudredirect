@@ -807,9 +807,27 @@ static bool IsNativeSteamClient()
 static bool IsNativeSteamClient() { return false; }
 #endif
 
+// The bootstrap also starts a launcher service outside the container, which
+// starts the games. Whatever is in its environment ends up in every game.
+static bool IsGameLauncherService()
+{
+    static constexpr char suffix[] = "-launcher-service";
+    char exe[PATH_MAX];
+    const ssize_t n = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+    if (n < static_cast<ssize_t>(sizeof(suffix) - 1))
+        return false;
+    exe[n] = '\0';
+    return strcmp(exe + n - (sizeof(suffix) - 1), suffix) == 0;
+}
+
 __attribute__((constructor))
 static void OnLoad()
 {
+    if (IsGameLauncherService()) {
+        CleanLdPreload();
+        return;
+    }
+
     std::string proc = GetProcessName();
     if ((proc != "steam" || IsShellProcess()) && !SteamclientMapped())
         return;

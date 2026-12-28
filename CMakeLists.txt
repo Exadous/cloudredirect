@@ -650,6 +650,18 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SIZEOF_VOID_P EQUAL 8
         $<TARGET_FILE:linux_preload_lifecycle_tests> $<TARGET_FILE_NAME:cloud_redirect>)
     set_tests_properties(linux_preload_lifecycle_tests PROPERTIES TIMEOUT 4)
 
+    # Steam's launcher service starts the games, so it must not keep our entry.
+    add_executable(linux_preload_launcher_service_tests tests/linux_preload_lifecycle_tests.cpp)
+    set_target_properties(linux_preload_launcher_service_tests PROPERTIES OUTPUT_NAME srt-launcher-service
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/preload-fixture")
+    target_link_libraries(linux_preload_launcher_service_tests PRIVATE dl)
+    add_dependencies(linux_preload_launcher_service_tests cloud_redirect)
+    add_test(NAME linux_preload_launcher_service_tests COMMAND ${CMAKE_COMMAND} -E env ${CR_TEST_ENV_CROSS}
+        "LD_LIBRARY_PATH=$<TARGET_FILE_DIR:cloud_redirect>"
+        "LD_PRELOAD=$<TARGET_FILE_NAME:cloud_redirect>:libdl.so.2"
+        $<TARGET_FILE:linux_preload_launcher_service_tests> libdl.so.2)
+    set_tests_properties(linux_preload_launcher_service_tests PROPERTIES TIMEOUT 4)
+
     # Runs the library's own request handlers against a folder provider, so it
     # links the library's objects instead of naming every source again.
     add_executable(linux_upload_timestamp_tests tests/linux_upload_timestamp_tests.cpp
@@ -824,4 +836,31 @@ if(EXISTS ${CMAKE_SOURCE_DIR}/tests/unpushed_batch_tests.cpp)
         target_link_libraries(unpushed_batch_tests PRIVATE pthread dl)
     endif()
     add_test(NAME unpushed_batch_tests COMMAND unpushed_batch_tests)
+endif()
+
+# -- imported playtime test --------------------------------------------------
+if(EXISTS ${CMAKE_SOURCE_DIR}/tests/imported_playtime_tests.cpp)
+    add_executable(imported_playtime_tests
+        tests/imported_playtime_tests.cpp
+        src/common/stats_store.cpp
+        src/common/json.cpp
+        src/common/vdf.cpp
+        src/common/metadata_sync.cpp
+    )
+    target_include_directories(imported_playtime_tests PRIVATE src/common)
+    target_compile_definitions(imported_playtime_tests PRIVATE
+        CR_RELEASE_VERSION="${CR_RELEASE_VERSION}")
+    if(WIN32)
+        target_include_directories(imported_playtime_tests PRIVATE src/platform/win)
+        target_sources(imported_playtime_tests PRIVATE src/platform/win/log.cpp src/platform/win/platform_win.cpp)
+    else()
+        target_include_directories(imported_playtime_tests PRIVATE src/platform/linux)
+        target_sources(imported_playtime_tests PRIVATE
+            src/platform/linux/log.cpp
+            src/platform/linux/platform_linux.cpp
+            src/platform/linux/file_util.cpp
+        )
+        target_link_libraries(imported_playtime_tests PRIVATE pthread dl)
+    endif()
+    add_test(NAME imported_playtime_tests COMMAND imported_playtime_tests)
 endif()
