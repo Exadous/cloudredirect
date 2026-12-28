@@ -650,6 +650,18 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SIZEOF_VOID_P EQUAL 8
         $<TARGET_FILE:linux_preload_lifecycle_tests> $<TARGET_FILE_NAME:cloud_redirect>)
     set_tests_properties(linux_preload_lifecycle_tests PROPERTIES TIMEOUT 4)
 
+    # Steam's launcher service starts the games, so it must not keep our entry.
+    add_executable(linux_preload_launcher_service_tests tests/linux_preload_lifecycle_tests.cpp)
+    set_target_properties(linux_preload_launcher_service_tests PROPERTIES OUTPUT_NAME srt-launcher-service
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/preload-fixture")
+    target_link_libraries(linux_preload_launcher_service_tests PRIVATE dl)
+    add_dependencies(linux_preload_launcher_service_tests cloud_redirect)
+    add_test(NAME linux_preload_launcher_service_tests COMMAND ${CMAKE_COMMAND} -E env ${CR_TEST_ENV_CROSS}
+        "LD_LIBRARY_PATH=$<TARGET_FILE_DIR:cloud_redirect>"
+        "LD_PRELOAD=$<TARGET_FILE_NAME:cloud_redirect>:libdl.so.2"
+        $<TARGET_FILE:linux_preload_launcher_service_tests> libdl.so.2)
+    set_tests_properties(linux_preload_launcher_service_tests PROPERTIES TIMEOUT 4)
+
     # Runs the library's own request handlers against a folder provider, so it
     # links the library's objects instead of naming every source again.
     add_executable(linux_upload_timestamp_tests tests/linux_upload_timestamp_tests.cpp
