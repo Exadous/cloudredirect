@@ -825,3 +825,30 @@ if(EXISTS ${CMAKE_SOURCE_DIR}/tests/unpushed_batch_tests.cpp)
     endif()
     add_test(NAME unpushed_batch_tests COMMAND unpushed_batch_tests)
 endif()
+
+# -- imported playtime test --------------------------------------------------
+if(EXISTS ${CMAKE_SOURCE_DIR}/tests/imported_playtime_tests.cpp)
+    add_executable(imported_playtime_tests
+        tests/imported_playtime_tests.cpp
+        src/common/stats_store.cpp
+        src/common/json.cpp
+        src/common/vdf.cpp
+        src/common/metadata_sync.cpp
+    )
+    target_include_directories(imported_playtime_tests PRIVATE src/common)
+    target_compile_definitions(imported_playtime_tests PRIVATE
+        CR_RELEASE_VERSION="${CR_RELEASE_VERSION}")
+    if(WIN32)
+        target_include_directories(imported_playtime_tests PRIVATE src/platform/win)
+        target_sources(imported_playtime_tests PRIVATE src/platform/win/log.cpp src/platform/win/platform_win.cpp)
+    else()
+        target_include_directories(imported_playtime_tests PRIVATE src/platform/linux)
+        target_sources(imported_playtime_tests PRIVATE
+            src/platform/linux/log.cpp
+            src/platform/linux/platform_linux.cpp
+            src/platform/linux/file_util.cpp
+        )
+        target_link_libraries(imported_playtime_tests PRIVATE pthread dl)
+    endif()
+    add_test(NAME imported_playtime_tests COMMAND imported_playtime_tests)
+endif()
