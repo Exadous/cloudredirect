@@ -39,6 +39,7 @@ void Queue(const std::vector<uint8_t>& respBody);
 
 // Apply all queued bodies. Caller MUST be on Steam's network thread (invoked
 // from the GamesPlayed send observer and the GetLastPlayedTimes transport hook).
+// Does nothing while the CUser frame hook delivers them (64-bit clients).
 void DrainOnNetThread();
 
 // True once the CUser pointer has been captured and updates can be applied.

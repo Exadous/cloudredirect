@@ -2,6 +2,7 @@
 // never executed, and no Steam process or file is used.
 #include "../src/platform/linux/gamesplayed_hook.cpp"
 #include "../src/platform/linux/live_playtime.cpp"
+#include "../src/platform/linux/user_frame_hook.cpp"
 #include <cstdio>
 #include <cstdlib>
 #include <sys/wait.h>
