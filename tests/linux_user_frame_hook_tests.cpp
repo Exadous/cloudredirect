@@ -23,15 +23,18 @@ static void* g_lastUser = nullptr;
 static bool g_removeInsideFrame = false;
 static bool g_removed = false;
 
-__attribute__((noinline)) static uintptr_t BaseFrame(void*) { g_baseCalls = g_baseCalls + 1; return 1; }
-__attribute__((noinline)) static uintptr_t Frame(void* user) {
+// Apart from each other, so that the search for the base call ends inside its function.
+#define FAKE_STEAM_FUNCTION __attribute__((noinline, aligned(256))) static
+
+FAKE_STEAM_FUNCTION uintptr_t BaseFrame(void*) { g_baseCalls = g_baseCalls + 1; return 1; }
+FAKE_STEAM_FUNCTION uintptr_t Frame(void* user) {
     BaseFrame(user);
     g_frameCalls = g_frameCalls + 1;
     g_lastUser = user;
     if (g_removeInsideFrame) g_removed = UserFrameHook::Remove();
     return 0x1234;
 }
-__attribute__((noinline)) static uintptr_t FrameWithoutBase(void*) { g_frameCalls = g_frameCalls + 1; return 2; }
+FAKE_STEAM_FUNCTION uintptr_t FrameWithoutBase(void*) { g_frameCalls = g_frameCalls + 1; return 2; }
 static void Callback() { ++g_callbacks; }
 
 struct Table {
