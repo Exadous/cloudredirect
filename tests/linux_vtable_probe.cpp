@@ -52,6 +52,20 @@ int main(int argc, char **argv) {
     memcpy(tables + 11, tables, 11 * sizeof(uintptr_t));
     if (FindTransportTable(typeinfo, begin, sizeof(tables)))
         return 12;
+
+    // A raw RTTI vaddr also appears in .rela.dyn's addend, immediately after
+    // r_info. That is not a typeinfo header and must not shadow the real one.
+    uintptr_t fakeTypeinfo[2] = {8, 0x120000};
+    uintptr_t realTypeinfo[2] = {0x180000, 0x120000};
+    const auto fakeBegin = reinterpret_cast<uintptr_t>(fakeTypeinfo);
+    const auto realBegin = reinterpret_cast<uintptr_t>(realTypeinfo);
+    g_readableRanges = {{fakeBegin, fakeBegin + sizeof(fakeTypeinfo)}};
+    if (FindPointerValue(0x220000, 0x120000, 0, INTPTR_MAX))
+        return 16;
+    g_readableRanges = {{fakeBegin, fakeBegin + sizeof(fakeTypeinfo)},
+                        {realBegin, realBegin + sizeof(realTypeinfo)}};
+    if (FindPointerValue(0x220000, 0x120000, 0, INTPTR_MAX) != &realTypeinfo[1])
+        return 17;
 #if defined(__aarch64__)
     // The method entry of 1792618285, then of 1797451042 and 1797911173.
     uint32_t entries[][8] = {

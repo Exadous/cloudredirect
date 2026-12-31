@@ -272,6 +272,20 @@ static const uint8_t* FindBytes(const void* needle, size_t needleLen,
     return nullptr;
 }
 
+// A typeinfo starts with a pointer to its C++ RTTI vtable. Unrelocated it is a
+// file virtual address within steamclient; relocated it is an absolute address
+// (inside steamclient or another loaded C++ runtime). Relocation entries in
+// .rela.dyn also embed the RTTI name addend, but the preceding qword there is
+// r_info, not a pointer; validating this rejects those before they stall the
+// .data.rel.ro relocation wait.
+static bool IsPlausibleTypeinfoVptr(uintptr_t value, uintptr_t steamBase, size_t steamSize)
+{
+    if (value < 0x1000) return false;
+    if (value >= steamBase && value - steamBase < steamSize) return true;
+    if (value < steamSize) return true;  // unrelocated file vaddr
+    return CanReadMemory(reinterpret_cast<const void*>(value), sizeof(uintptr_t));
+}
+
 // Search steamclient ranges for a pointer value; tries `primary` first,
 // falls back to `fallback` to avoid false positives on small values.
 static const uintptr_t* FindPointerValue(uintptr_t primary, uintptr_t fallback,
@@ -295,8 +309,11 @@ static const uintptr_t* FindPointerValue(uintptr_t primary, uintptr_t fallback,
 
             for (const uintptr_t* p = scanStart; p < scanEnd; p++)
             {
-                if (*p == target)
-                    return p;
+                if (*p != target || p == scanStart)
+                    continue;
+                if (!IsPlausibleTypeinfoVptr(p[-1], steamBase, steamSize))
+                    continue;
+                return p;
             }
         }
     }
