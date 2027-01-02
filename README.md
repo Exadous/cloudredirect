@@ -27,6 +27,7 @@ Where your saves can go:
 | Windows | 64-bit Steam | `CloudRedirect.exe` |
 | Linux x86-64 | 64-bit Steam | `CloudRedirect-x86_64.flatpak` (app), or `cloud_redirect.so`, `cloud_redirect_cli` |
 | Linux ARM64 (handhelds) | Native arm64 Steam | `CloudRedirect-aarch64.flatpak` (app), or `cloud_redirect-arm64.so`, `cloud_redirect_cli-arm64` |
+| NixOS x86-64 / ARM64 | NixOS `programs.steam` | Flake package and NixOS module |
 
 Tested with Steam client `1797911173`. A Steam update can break CloudRedirect until a fix is released here.
 
@@ -88,6 +89,62 @@ Updates aren't automatic: repeat steps 2 and 3 for each new release.
    ```
 
 6. Start Steam.
+
+### NixOS (flake)
+
+The flake provides the `x86_64-linux` and `aarch64-linux` packages and a NixOS module. The module loads the library into NixOS's Steam and installs `cloud_redirect_cli` on the system.
+
+Add the flake to your configuration:
+
+```nix
+{
+  inputs = {
+    cloudredirect = {
+      url = "github:Exadous/cloudredirect";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+    slssteam = {
+      url = "github:AceSLS/SLSsteam";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+  };
+
+  outputs = inputs@{ nixpkgs, cloudredirect, ... }: {
+    nixosConfigurations.my-host = nixpkgs.lib.nixosSystem {
+      modules = [
+        cloudredirect.nixosModules.default
+        ({ pkgs, ... }: {
+          programs.steam.enable = true;
+          programs.cloudredirect = {
+            enable = true;
+            # Keep other Steam environment variables, such as SLSsteam's.
+            extraEnv.LD_AUDIT = "${inputs.slssteam.packages.${pkgs.stdenv.hostPlatform.system}.sls-steam}/SLSsteam.so";
+          };
+        })
+      ];
+    };
+  };
+}
+```
+
+The module also works alongside an existing `programs.steam.package` override such as the one used for SLSsteam: it adds `LD_PRELOAD` while keeping the override's other `extraEnv` settings. If you don't enable the module (or set `nixpkgs.pkgs` manually), add `LD_PRELOAD` yourself inside your `outputs` (where `inputs` is in scope):
+
+```nix
+nixosConfigurations.my-host = nixpkgs.lib.nixosSystem {
+  modules = [
+    ({ pkgs, ... }: {
+      programs.steam.package = pkgs.steam.override {
+        extraEnv = {
+          LD_AUDIT = "${inputs.slssteam.packages.${pkgs.stdenv.hostPlatform.system}.sls-steam}/SLSsteam.so";
+          LD_PRELOAD = "${inputs.cloudredirect.packages.${pkgs.stdenv.hostPlatform.system}.default}/cloud_redirect.so";
+        };
+      };
+    })
+  ];
+};
+```
+
+Then run `cloud_redirect_cli setup` in a terminal and restart Steam. If you use SLSsteam, set `DisableCloud: false` in its `config.yaml` as well. Updates arrive by updating the flake input (`nix flake update cloudredirect`) and rebuilding.
 
 ### Setup from a terminal (Linux)
 

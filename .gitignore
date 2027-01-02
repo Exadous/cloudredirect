@@ -1,6 +1,8 @@
 build/
 build-*/
 dist/
+result
+result-*/
 ui/bin/
 ui/obj/
 ui/publish/
